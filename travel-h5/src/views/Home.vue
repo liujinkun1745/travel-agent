@@ -107,8 +107,14 @@
 import { reactive, ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
+import { onBeforeRouteLeave } from 'vue-router'
+import { createRequestScope, isCancellation, onAuthInvalidated } from '../utils/authSession.js'
+import { requestStream } from '../utils/request.js'
 
 const router = useRouter()
+const planScope = createRequestScope()
+const unsubscribeAuth = onAuthInvalidated(() => { showProgress.value = false })
+onBeforeRouteLeave(() => { planScope.cancel(); showProgress.value = false })
 
 // 支持的城市列表（含省会和热门旅游城市，约 120 个）
 const cities = [
@@ -117,7 +123,6 @@ const cities = [
   '大连', '沈阳', '哈尔滨', '长春', '福州', '厦门', '南昌', '合肥',
   '昆明', '贵阳', '南宁', '桂林', '海口', '三亚', '丽江', '大理',
   '兰州', '乌鲁木齐', '拉萨', '呼和浩特', '太原', '石家庄',
-  // 热门旅游城市
   '张家界', '黄山', '九寨沟', '敦煌', '张家口', '秦皇岛', '承德',
   '洛阳', '开封', '泰山', '曲阜', '蓬莱', '威海', '烟台',
   '凤凰', '岳阳', '衡山', '婺源', '景德镇', '庐山', '井冈山',
@@ -141,7 +146,6 @@ const cities = [
   '霞浦', '太姥山',
 ]
 
-// 动态热门城市（6 个，每 5 秒轮换）
 const hotCities = ref([])
 const rotateKey = ref(0)
 let rotateTimer = null
@@ -150,7 +154,7 @@ function rotateHotCities() {
   const pool = cities.filter(c => c.length <= 5)
   const shuffled = [...pool].sort(() => Math.random() - 0.5)
   hotCities.value = shuffled.slice(0, 6)
-  rotateKey.value++ // 触发 grid key 变更，重置入场动画
+  rotateKey.value++
 }
 
 onMounted(() => {
@@ -160,6 +164,9 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (rotateTimer) clearInterval(rotateTimer)
+  if (blurTimer) clearTimeout(blurTimer)
+  planScope.dispose()
+  unsubscribeAuth()
 })
 
 const showProgress = ref(false)
@@ -171,24 +178,20 @@ const form = reactive({
   days: null
 })
 
-// 根据输入内容过滤联想城市（最多 8 条）
 const suggestions = computed(() => {
   const keyword = form.city.trim()
   if (!keyword) return cities.slice(0, 8)
   return cities.filter(c => c.includes(keyword)).slice(0, 8)
 })
 
-// 城市字段获得焦点 → 显示联想
 function onCityFocus() {
   showSuggestions.value = true
 }
 
-// 输入城市 → 显示联想
 function onCityInput() {
   showSuggestions.value = true
 }
 
-// 失去焦点 → 延迟隐藏（让 mousedown 有机会触发）
 let blurTimer = null
 function onCityBlur() {
   blurTimer = setTimeout(() => {
@@ -196,113 +199,50 @@ function onCityBlur() {
   }, 200)
 }
 
-// 从联想列表中选择城市
 function selectSuggestion(city) {
   form.city = city
   showSuggestions.value = false
   if (blurTimer) clearTimeout(blurTimer)
 }
 
-// 从热门城市中选择
 function selectCity(city) {
   form.city = city
   showSuggestions.value = false
 }
 
 async function handleSubmit() {
-  if (!form.city) {
-    showToast('请选择目的地城市')
-    return
-  }
-  if (!form.budget || form.budget < 100) {
-    showToast('预算不能低于100元')
-    return
-  }
-  if (!form.days || form.days < 1 || form.days > 30) {
-    showToast('天数需在1-30天之间')
-    return
-  }
-
-  // 显示进度遮罩
+  if (showProgress.value) return
+  if (!form.city.trim()) { showToast('请选择目的地城市'); return }
+  if (!Number.isFinite(Number(form.budget)) || Number(form.budget) < 100) { showToast('预算不能低于100元'); return }
+  if (!Number.isInteger(Number(form.days)) || Number(form.days) < 1 || Number(form.days) > 30) { showToast('天数需为1-30的整数'); return }
+  if (!localStorage.getItem('token')) { showToast('请先登录'); router.push('/login'); return }
+  const operation = planScope.start()
   showProgress.value = true
   progressMessage.value = '正在连接服务...'
-
   try {
-    const response = await fetch('/api/travel/recommend/stream', {
+    const result = await requestStream('/travel/recommend/stream', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + localStorage.getItem('token')
-      },
-      body: JSON.stringify({
-        city: form.city,
-        budget: form.budget,
-        days: form.days
-      })
-    })
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '')
-      throw new Error('请求失败: ' + response.status + ' ' + errorText)
-    }
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() || ''
-
-      for (const line of lines) {
-        const trimmed = line.trim()
-        if (!trimmed || trimmed.startsWith('event:')) continue
-
-        if (trimmed.startsWith('data:')) {
-          const jsonStr = trimmed.substring(5).trim()
-          if (!jsonStr) continue
-
-          try {
-            const data = JSON.parse(jsonStr)
-            if (data.type === 'progress' && data.content) {
-              progressMessage.value = data.content
-            } else if (data.type === 'result' && data.data) {
-              // 规划完成，存储结果并跳转
-              sessionStorage.setItem('travelPlan', JSON.stringify(data.data))
-              showProgress.value = false
-              router.push('/detail')
-              return
-            } else if (data.type === 'error') {
-              showToast('规划失败: ' + (data.error || data.message || '未知错误'))
-              showProgress.value = false
-              return
-            }
-          } catch (e) {
-            console.warn('SSE 解析失败:', trimmed.substring(0, 80), e.message)
-          }
-        }
-      }
-    }
+      body: JSON.stringify({ city: form.city.trim(), budget: Number(form.budget), days: Number(form.days) }),
+      signal: operation.signal
+    }, { mode: 'recommend', onEvent: event => {
+      if (operation.isCurrent() && event.type === 'progress') progressMessage.value = event.content || event.message || '规划中...'
+    } })
+    if (!operation.isCurrent()) return
+    sessionStorage.setItem('travelPlan', JSON.stringify(result.data))
+    router.push('/detail')
   } catch (error) {
-    console.error('规划请求失败:', error)
-    showToast('规划失败: ' + (error.message || '网络错误'))
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '行程生成失败，请重试')
   } finally {
-    showProgress.value = false
+    if (operation.isCurrent()) showProgress.value = false
   }
 }
 </script>
 
 <style scoped>
-/* 城市字段包装器（用于定位下拉框） */
 .city-field-wrapper {
   position: relative;
 }
 
-/* 联想下拉框 */
 .city-suggestions {
   position: absolute;
   left: 0;
@@ -361,7 +301,6 @@ async function handleSubmit() {
   font-weight: 600;
 }
 
-/* 规划进度遮罩 */
 .progress-overlay {
   display: flex;
   align-items: center;
@@ -377,7 +316,6 @@ async function handleSubmit() {
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.15);
 }
 
-/* 脉动飞机图标 */
 .progress-icon {
   font-size: 48px;
   animation: pulse 1.6s ease-in-out infinite;
@@ -398,7 +336,6 @@ async function handleSubmit() {
   word-break: break-all;
 }
 
-/* 三点跳动 */
 .progress-dots {
   display: flex;
   justify-content: center;
@@ -415,7 +352,6 @@ async function handleSubmit() {
   opacity: 0.6;
 }
 
-/* 彩虹进度条 */
 .progress-bar-track {
   margin-top: 20px;
   height: 4px;
@@ -436,7 +372,6 @@ async function handleSubmit() {
   animation: progress-sweep 2s linear infinite;
 }
 
-/* 城市卡片初始透明，由入场动画设为可见 */
 .city-card {
   opacity: 0;
 }

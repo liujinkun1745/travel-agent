@@ -1,199 +1,184 @@
-"""
-旅游 Agent 服务 — FastAPI 入口
-端口: 5000
-"""
-import json
+"""Internal stateless Agent service. Java owns authentication and durable history."""
+import asyncio
+import hmac
+import os
 import time
-from typing import Optional
+import anyio
+from typing import Annotated, Literal
+from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from agents.travel_agent import travel_agent
+from agents.base_agent import AgentError, RequestControl
 from agents.chat_agent import chat_agent
-from memory.session_memory import memory_manager
+from agents.travel_agent import Money, travel_agent
+from agents.json_codec import dumps
 from rag.chroma_store import rag_store
 
-# ==============================================
-# FastAPI 应用
-# ==============================================
-app = FastAPI(
-    title="旅游 Agent 服务",
-    description="AI 旅游规划 Agent — Agent + Memory + RAG + Tool Calling",
-    version="1.0.0"
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app = FastAPI(title='旅游 Agent 内部服务', version='2.0.0')
 
 
-# ==============================================
-# 请求模型
-# ==============================================
-class PlanRequest(BaseModel):
-    city: str = Field(..., description="目的地城市", example="北京")
-    budget: float = Field(..., ge=100, description="预算（元）", example=5000)
-    days: int = Field(..., ge=1, le=30, description="旅行天数", example=3)
-    session_id: Optional[str] = Field(None, description="会话ID")
-    user_preferences: Optional[str] = Field(None, description="用户偏好")
+@app.middleware('http')
+async def require_internal_token(request: Request, call_next):
+    if request.url.path.startswith('/agent/'):
+        expected = os.getenv('AGENT_INTERNAL_TOKEN', '')
+        if not expected:
+            return JSONResponse({'error': 'Agent 内部令牌尚未配置', 'code': 'service_unconfigured'}, status_code=503)
+        supplied = request.headers.get('X-Agent-Token', '')
+        if not hmac.compare_digest(supplied.encode('utf-8'), expected.encode('utf-8')):
+            return JSONResponse({'error': 'Agent 内部认证失败', 'code': 'unauthorized'}, status_code=401)
+    return await call_next(request)
 
 
-class ChatRequest(BaseModel):
-    message: str = Field(..., description="用户消息", example="北京有哪些必去的景点？")
-    session_id: Optional[str] = Field(None, description="会话ID")
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
 
 
-# ==============================================
-# API 端点
-# ==============================================
-@app.get("/health")
-def health():
-    """健康检查"""
-    rag_stats = {}
+class HistoryMessage(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    role: Literal['user', 'assistant']
+    content: Text
+
+
+class RequestBase(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    session_id: str | None = Field(default=None, max_length=128)
+    history: list[HistoryMessage] = Field(default_factory=list, max_length=20)
+
+
+class PlanRequest(RequestBase):
+    city: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    budget: Money = Field(gt=0)
+    days: Annotated[int, Field(strict=True, ge=1, le=30)]
+    user_preferences: str | None = Field(default=None, max_length=2000)
+
+
+class ChatRequest(RequestBase):
+    message: Text
+
+
+def json_response(value, status_code=200):
+    return Response(dumps(value), status_code=status_code, media_type='application/json')
+
+
+def sse(event):
+    return 'data: ' + dumps(event) + '\n\n'
+
+
+def error_event(exc):
+    if isinstance(exc, AgentError):
+        return {'type': 'error', 'error': str(exc), 'code': exc.code}
+    return {'type': 'error', 'error': 'Agent 处理失败', 'code': 'agent_error'}
+
+
+@app.get('/health')
+async def health():
+    configured = bool(os.getenv('DEEPSEEK_API_KEY') or os.getenv('SILICONFLOW_API_KEY'))
+    return {'status': 'degraded', 'service': '旅游 Agent 服务', 'timestamp': time.time(),
+            'model': {'name': chat_agent.model, 'configured': configured,
+                      'status': 'unverified' if configured else 'unconfigured',
+                      'note': '未执行付费模型探测；配置存在不代表服务连通'},
+            'rag': rag_store.get_stats(), 'stateless': True}
+
+
+def plan_arguments(request, request_id, control):
+    return dict(session_id=request_id, city=request.city, budget=request.budget, days=request.days,
+                history=[m.model_dump() for m in request.history], user_preferences=request.user_preferences,
+                control=control)
+
+
+@app.post('/agent/plan')
+async def agent_plan(request: PlanRequest):
+    request_id, control = str(uuid4()), RequestControl()
     try:
-        rag_stats = rag_store.get_stats()
+        result = await travel_agent.plan(**plan_arguments(request, request_id, control))
+        result.update(request_id=request_id, session_id=request_id)
+        return json_response(result)
+    except AgentError as exc:
+        status_code = 422 if exc.code == 'budget_insufficient' else 504 if exc.code == 'deadline_exceeded' else 502
+        return json_response({'success': False, 'request_id': request_id, 'error': str(exc), 'code': exc.code},
+                             status_code)
     except Exception:
-        rag_stats = {"error": "RAG 未就绪"}
-
-    return {
-        "status": "ok",
-        "service": "旅游 Agent 服务",
-        "timestamp": time.time(),
-        "rag": rag_stats,
-        "active_sessions": len(memory_manager.sessions)
-    }
+        return json_response({'success': False, 'request_id': request_id, 'error': 'Agent 处理失败', 'code': 'agent_error'}, 500)
+    finally:
+        control.cancel()
 
 
-@app.post("/agent/plan")
-def agent_plan(request: PlanRequest):
-    """
-    旅游规划 Agent
-    Flow: RAG → Plan → LLM ⇄ Tool → Validate → JSON
-    """
-    session_id = request.session_id or f"plan_{request.city}_{int(time.time())}"
+@app.post('/agent/plan/stream')
+async def agent_plan_stream(request: PlanRequest):
+    request_id, control = str(uuid4()), RequestControl()
 
-    try:
-        result = travel_agent.plan(
-            session_id=session_id,
-            city=request.city,
-            budget=request.budget,
-            days=request.days
-        )
-        result["session_id"] = session_id  # 返回 session_id 供后续复用
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Agent 规划失败: {str(e)}")
-
-
-@app.post("/agent/plan/stream")
-def agent_plan_stream(request: PlanRequest):
-    """
-    流式旅游规划 Agent
-    返回 SSE 事件流：progress → progress → ... → result/error
-    """
-    session_id = request.session_id or f"plan_{request.city}_{int(time.time())}"
-
-    def generate():
+    async def generate():
+        terminal = False
+        upstream = travel_agent.plan_stream(**plan_arguments(request, request_id, control))
         try:
-            for event in travel_agent.plan_stream(
-                session_id=session_id,
-                city=request.city,
-                budget=request.budget,
-                days=request.days
-            ):
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-        except Exception as e:
-            error = {"type": "error", "message": str(e)}
-            yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
+            async for event in upstream:
+                if event.get('type') not in {'progress', 'result', 'error'}:
+                    raise AgentError('无效的规划事件', 'invalid_stream')
+                terminal = event['type'] in {'result', 'error'}
+                yield sse(event)
+                if terminal:
+                    return
+            raise AgentError('规划未返回终止事件', 'invalid_stream')
+        except (asyncio.CancelledError, GeneratorExit):
+            raise
+        except Exception as exc:
+            if not terminal:
+                yield sse(error_event(exc))
+        finally:
+            control.cancel()
+            with anyio.move_on_after(2, shield=True):
+                await upstream.aclose()
 
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        }
-    )
+    return stream_response(generate(), request_id)
 
 
-@app.post("/agent/chat")
-def agent_chat(request: ChatRequest):
-    """
-    对话 Agent（SSE 流式）
-    含 Memory 上下文 + Tool Calling
-    """
-    session_id = request.session_id or f"chat_{int(time.time())}"
+@app.post('/agent/chat')
+async def agent_chat(request: ChatRequest):
+    request_id, control = str(uuid4()), RequestControl()
 
-    def generate():
+    async def generate():
+        upstream = chat_agent.chat_stream(request.session_id or request_id, request.message,
+            history=[m.model_dump() for m in request.history], control=control)
         try:
-            for chunk in chat_agent.chat_stream(session_id, request.message):
-                event = {"type": "chunk", "content": chunk}
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            emitted = False
+            async for content in upstream:
+                if content:
+                    emitted = True
+                    yield sse({'type': 'chunk', 'content': content})
+            if not emitted:
+                raise AgentError('模型未返回内容', 'invalid_stream')
+            yield sse({'type': 'done'})
+        except (asyncio.CancelledError, GeneratorExit):
+            raise
+        except Exception as exc:
+            yield sse(error_event(exc))
+        finally:
+            control.cancel()
+            with anyio.move_on_after(2, shield=True):
+                await upstream.aclose()
 
-            # 发送完成信号
-            done = {"type": "done"}
-            yield f"data: {json.dumps(done)}\n\n"
-
-        except Exception as e:
-            error = {"type": "error", "error": str(e)}
-            yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        }
-    )
+    return stream_response(generate(), request_id)
 
 
-@app.get("/agent/history/{session_id}")
-def get_history(session_id: str):
-    """获取会话历史"""
-    session = memory_manager.sessions.get(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="会话不存在")
-
-    return {
-        "session_id": session_id,
-        "context": session.context,
-        "messages": [
-            {"role": m.role, "content": m.content[:500], "timestamp": m.timestamp}
-            for m in session.messages[-20:]
-        ]
-    }
+def stream_response(generator, request_id):
+    return StreamingResponse(generator, media_type='text/event-stream', headers={
+        'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no', 'X-Request-ID': request_id})
 
 
-@app.get("/agent/stats")
-def get_stats():
-    """Agent 统计信息"""
-    return {
-        "rag_stats": rag_store.get_stats(),
-        "active_sessions": len(memory_manager.sessions),
-        "total_messages": sum(len(s.messages) for s in memory_manager.sessions.values()),
-    }
+@app.get('/agent/history/{session_id}')
+async def get_history(session_id: str):
+    raise HTTPException(status_code=410, detail='Python Agent 无状态；请从 Java 持久化会话接口读取历史，并在 history 字段中传入。')
 
 
-# ==============================================
-# 启动
-# ==============================================
-if __name__ == "__main__":
+@app.get('/agent/stats')
+async def get_stats():
+    return {'stateless': True, 'rag': rag_store.get_stats()}
+
+
+if __name__ == '__main__':
     import uvicorn
-
-    print("=" * 60)
-    print("  旅游 Agent 服务启动中...")
-    print("  Agent + Memory + RAG + Tool Calling")
-    print("  端口: 5000")
-    print("=" * 60)
-
-    uvicorn.run(app, host="0.0.0.0", port=5000)
+    if not os.getenv('AGENT_INTERNAL_TOKEN'):
+        raise SystemExit('必须设置 AGENT_INTERNAL_TOKEN')
+    uvicorn.run(app, host=os.getenv('AGENT_BIND_HOST', '127.0.0.1'), port=int(os.getenv('AGENT_PORT', '5000')))

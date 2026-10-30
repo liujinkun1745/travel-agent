@@ -84,6 +84,8 @@
           <div class="history-time">{{ s.lastTime?.substring(0, 16) }}</div>
           <span class="history-del" @click.stop="deleteSession(s.sessionId)">✕</span>
         </div>
+        <van-button v-if="!chatStore.historyLast" block size="small" :loading="historyLoading"
+                    @click="loadSessions(true)">加载更多</van-button>
       </div>
     </van-popup>
   </div>
@@ -91,237 +93,179 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
-import { useChatStore } from '../stores/chat'
+import { onBeforeRouteLeave } from 'vue-router'
+import { useChatStore } from '../stores/chat.js'
+import { createRequestScope, isCancellation, onAuthInvalidated } from '../utils/authSession.js'
+import { requestJson, requestStream } from '../utils/request.js'
 import { showToast } from 'vant'
 import ChatBubble from '../components/ChatBubble.vue'
 
 const chatStore = useChatStore()
 const inputMessage = ref('')
 const messageList = ref(null)
+const showHistory = ref(false)
+const historyLoading = ref(false)
+const sessions = computed(() => chatStore.sessions)
+const streamScope = createRequestScope()
+const messagesScope = createRequestScope()
+const historyScope = createRequestScope()
+const actionScope = createRequestScope()
+let activeAI = null
 
-// 快捷问题列表
 const quickQuestions = [
-  '🏯 北京三日游攻略',
-  '🐼 成都必去景点推荐',
-  '🌃 上海有哪些特色美食',
-  '🏛️ 西安兵马俑怎么玩',
-  '🌊 三亚适合几月份去',
-  '🏔️ 丽江大理自由行路线',
-  '🍜 重庆火锅哪家好',
-  '🎒 一个人旅行注意事项',
+  '🏯 北京三日游攻略', '🐼 成都必去景点推荐', '🌃 上海有哪些特色美食', '🏛️ 西安兵马俑怎么玩',
+  '🌊 三亚适合几月份去', '🏔️ 丽江大理自由行路线', '🍜 重庆火锅哪家好', '🎒 一个人旅行注意事项'
 ]
-
-// 快捷提问分页（每页 4 个，自动轮换）
 const PAGE_SIZE = 4
 const quickPage = ref(1)
 const quickPages = Math.ceil(quickQuestions.length / PAGE_SIZE)
-const displayedQuestions = computed(() => {
-  const start = (quickPage.value - 1) * PAGE_SIZE
-  return quickQuestions.slice(start, start + PAGE_SIZE)
+const displayedQuestions = computed(() => quickQuestions.slice((quickPage.value - 1) * PAGE_SIZE, quickPage.value * PAGE_SIZE))
+let quickTimer
+
+function cancelPending() {
+  streamScope.cancel()
+  messagesScope.cancel()
+  historyScope.cancel()
+  actionScope.cancel()
+  if (activeAI) chatStore.updateMessage(activeAI, { status: 'cancelled' })
+  activeAI = null
+  chatStore.isStreaming = false
+  historyLoading.value = false
+}
+const unsubscribe = onAuthInvalidated(() => {
+  cancelPending()
+  inputMessage.value = ''
+  showHistory.value = false
 })
-let quickTimer = null
+onBeforeRouteLeave(cancelPending)
+onUnmounted(() => {
+  clearInterval(quickTimer)
+  cancelPending()
+  for (const scope of [streamScope, messagesScope, historyScope, actionScope]) scope.dispose()
+  unsubscribe()
+})
 onMounted(() => {
   loadSessions()
-  quickTimer = setInterval(() => {
-    quickPage.value = quickPage.value >= quickPages ? 1 : quickPage.value + 1
-  }, 4000)
+  quickTimer = setInterval(() => { quickPage.value = quickPage.value >= quickPages ? 1 : quickPage.value + 1 }, 4000)
   const context = sessionStorage.getItem('chatContext')
   if (context) {
     sessionStorage.removeItem('chatContext')
     sendMessage(context)
   }
 })
-onUnmounted(() => {
-  if (quickTimer) clearInterval(quickTimer)
-})
 
-// 历史会话
-const showHistory = ref(false)
-const historyLoading = ref(false)
-const sessions = ref([])
-
-async function loadSessions() {
+async function loadSessions(loadMore = false) {
+  if (loadMore && (historyLoading.value || chatStore.historyLast)) return
+  const operation = historyScope.start()
+  const page = loadMore ? chatStore.historyPage + 1 : 0
   historyLoading.value = true
   try {
-    const res = await fetch('/api/chat/sessions', {
-      headers: { Authorization: 'Bearer ' + localStorage.getItem('token') }
-    })
-    const data = await res.json()
-    if (data.code === 200) sessions.value = data.data
-  } catch (e) { /* ignore */ }
-  finally { historyLoading.value = false }
+    const result = await requestJson('/chat/sessions?page=' + page + '&size=20', { signal: operation.signal })
+    if (!operation.isCurrent()) return
+    const data = result.data
+    if (!Array.isArray(data?.content)) throw new Error('历史会话格式错误')
+    chatStore.sessions = loadMore ? [...chatStore.sessions, ...data.content.filter(row => !chatStore.sessions.some(old => old.sessionId === row.sessionId))] : data.content
+    chatStore.historyPage = data.number
+    chatStore.historyLast = data.last
+  } catch (error) {
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '加载历史失败')
+  } finally {
+    if (operation.isCurrent()) historyLoading.value = false
+  }
 }
 
 async function loadSession(sessionId) {
-  chatStore.clearMessages()
-  chatStore.sessionId = sessionId
+  cancelPending()
+  chatStore.startSession(sessionId)
+  const operation = messagesScope.start()
   try {
-    const res = await fetch('/api/chat/sessions/' + sessionId + '/messages', {
-      headers: { Authorization: 'Bearer ' + localStorage.getItem('token') }
-    })
-    const data = await res.json()
-    if (data.code === 200 && data.data.length > 0) {
-      data.data.forEach(m => {
-        chatStore.addMessage(m.role, m.content)
-      })
-    }
-  } catch (e) { showToast('加载历史失败') }
-  showHistory.value = false
+    const result = await requestJson('/chat/sessions/' + encodeURIComponent(sessionId) + '/messages', { signal: operation.signal })
+    if (!operation.isCurrent()) return
+    for (const message of result.data || []) chatStore.addMessage(message.role, message.content)
+    showHistory.value = false
+    scrollToBottom()
+  } catch (error) {
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '加载历史失败')
+  }
 }
 
-function openHistory() {
-  loadSessions()
-  showHistory.value = true
-}
-
+function openHistory() { loadSessions(); showHistory.value = true }
 async function deleteSession(sessionId) {
+  const operation = actionScope.start()
   try {
-    await fetch('/api/chat/sessions/' + sessionId, {
-      method: 'DELETE',
-      headers: { Authorization: 'Bearer ' + localStorage.getItem('token') }
-    })
-    // 如果删的是当前会话，开启新对话
-    if (chatStore.sessionId === sessionId) {
-      startNewSession()
-    }
+    await requestJson('/chat/sessions/' + encodeURIComponent(sessionId), { method: 'DELETE', signal: operation.signal })
+    if (!operation.isCurrent()) return
+    if (chatStore.sessionId === sessionId) startNewSession()
     loadSessions()
-  } catch (e) { showToast('删除失败') }
+  } catch (error) {
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '删除失败')
+  }
 }
-
 function startNewSession() {
-  chatStore.clearMessages()
-  chatStore.sessionId = 'chat_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9)
+  cancelPending()
+  chatStore.startSession()
   showHistory.value = false
 }
-
-// 收藏
-async function addFavorite(msg) {
-  // 找到对应的用户问题
-  const messages = chatStore.messages
-  const idx = messages.findIndex(m => m.id === msg.id)
-  const question = idx > 0 && messages[idx - 1].role === 'user' ? messages[idx - 1].content : ''
+async function addFavorite(message) {
+  if (message.status && message.status !== 'complete') return
+  const index = chatStore.messages.findIndex(m => m.id === message.id)
+  const question = index > 0 && chatStore.messages[index - 1].role === 'user' ? chatStore.messages[index - 1].content : ''
+  const operation = actionScope.start()
   try {
-    const res = await fetch('/api/favorites', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + localStorage.getItem('token')
-      },
-      body: JSON.stringify({ question, answer: msg.content })
-    })
-    const data = await res.json()
-    if (data.code === 200) showToast('已收藏')
-  } catch (e) { showToast('收藏失败') }
+    await requestJson('/favorites', { method: 'POST', body: JSON.stringify({ question, answer: message.content }), signal: operation.signal })
+    if (operation.isCurrent()) showToast('已收藏')
+  } catch (error) {
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '收藏失败')
+  }
 }
-
-// 滚动到底部
 async function scrollToBottom() {
   await nextTick()
   const el = messageList.value
-  if (el) {
-    el.scrollTop = el.scrollHeight
-  }
+  if (el) el.scrollTop = el.scrollHeight
 }
-
-// 发送消息
-async function sendMessage(msg) {
-  const text = (msg || inputMessage.value).trim()
+async function sendMessage(message) {
+  const text = (typeof message === 'string' ? message : inputMessage.value).trim()
   if (!text || chatStore.isStreaming) return
-
+  messagesScope.cancel()
+  const operation = streamScope.start()
+  const sessionId = chatStore.sessionId
   inputMessage.value = ''
-
-  // 添加用户消息
   chatStore.addMessage('user', text)
+  const id = chatStore.addMessage('ai', '')
+  activeAI = id
+  chatStore.updateMessage(id, { status: 'streaming' })
   chatStore.isStreaming = true
-  await scrollToBottom()
-
-  // 添加空的 AI 消息占位
-  chatStore.addMessage('ai', '')
-  await scrollToBottom()
-
-  // AbortController 防止 SSE 连接无限挂起（120 秒超时）
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 120000)
-
+  scrollToBottom()
+  let answer = ''
   try {
-    const response = await fetch('/api/travel/chat', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + localStorage.getItem('token')
-      },
-      body: JSON.stringify({ message: text, sessionId: chatStore.sessionId }),
-      signal: controller.signal
-    })
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '')
-      throw new Error('请求失败: ' + response.status + ' ' + errorText)
-    }
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    let streamEnded = false
-    while (!streamEnded) {
-      const { done, value } = await reader.read()
-      if (done) break
-
-      buffer += decoder.decode(value, { stream: true })
-
-      // 解析 SSE 数据（按行分割，兼容 \r\n 和 \n）
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() || ''
-
-      for (const line of lines) {
-        const trimmed = line.trim()
-        if (!trimmed || trimmed.startsWith('event:')) continue
-
-        if (trimmed.startsWith('data:')) {
-          const jsonStr = trimmed.substring(5).trim()
-          if (!jsonStr) continue
-
-          try {
-            const data = JSON.parse(jsonStr)
-            if (data.type === 'chunk' && data.content) {
-              chatStore.appendToLastMessage(data.content)
-              await scrollToBottom()
-            } else if (data.type === 'done') {
-              streamEnded = true
-            } else if (data.type === 'error') {
-              chatStore.appendToLastMessage('\n\n[错误] ' + (data.error || '未知错误'))
-              streamEnded = true
-            }
-          } catch (e) {
-            // SSE 行 JSON 解析失败，跳过
-            console.warn('SSE 解析失败:', trimmed.substring(0, 80), e.message)
-          }
-        }
+    await requestStream('/travel/chat', {
+      method: 'POST', body: JSON.stringify({ message: text, sessionId }), signal: operation.signal
+    }, { mode: 'chat', onEvent: event => {
+      if (!operation.isCurrent()) return
+      if (event.type === 'chunk' && typeof event.content === 'string') {
+        answer += event.content
+        chatStore.updateMessage(id, { content: answer })
+        scrollToBottom()
       }
-    }
+    } })
+    if (!operation.isCurrent()) return
+    chatStore.updateMessage(id, { status: 'complete' })
+    loadSessions()
   } catch (error) {
-    if (error.name === 'AbortError') {
-      chatStore.appendToLastMessage('\n\n[请求超时] AI 响应时间过长，请重试')
-    } else {
-      console.error('对话请求失败:', error)
-      chatStore.appendToLastMessage('\n\n[网络错误] ' + (error.message || '未知错误'))
-    }
+    if (!operation.isCurrent()) return
+    chatStore.updateMessage(id, { status: 'failed', error: error.message || '回复失败，请重试' })
+    if (!isCancellation(error)) showToast(error.message || '回复失败，请重试')
   } finally {
-    clearTimeout(timeoutId)
-    chatStore.isStreaming = false
-    await scrollToBottom()
+    if (operation.isCurrent()) {
+      activeAI = null
+      chatStore.isStreaming = false
+      scrollToBottom()
+    }
   }
 }
-
-// 回车发送
 function onKeyDown(event) {
-  if (event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault()
-    sendMessage()
-  }
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); sendMessage() }
 }
-
 </script>
 
 <style scoped>

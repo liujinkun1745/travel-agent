@@ -28,69 +28,52 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { showToast } from 'vant'
-import { marked } from 'marked'
-
-function sanitize(html) {
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<script\b[^>]*\/>/gi, '')
-    .replace(/\son\w+\s*=\s*"[^"]*"/gi, '')
-}
+import { renderMarkdown as renderMd } from '../utils/markdown.js'
+import { createRequestScope, isCancellation, onAuthInvalidated } from '../utils/authSession.js'
+import { requestJson } from '../utils/request.js'
 
 const favorites = ref([])
 const loading = ref(false)
 const expandedIds = ref(new Set())
-
-function renderMd(text) {
-  if (!text) return ''
-  return sanitize(marked.parse(text))
-}
+const loadScope = createRequestScope()
+const deleteScope = createRequestScope()
+const unsubscribe = onAuthInvalidated(() => { favorites.value = []; expandedIds.value = new Set(); loading.value = false })
+onBeforeRouteLeave(() => { loadScope.cancel(); deleteScope.cancel() })
+onUnmounted(() => { loadScope.dispose(); deleteScope.dispose(); unsubscribe() })
 
 function toggleExpand(id) {
-  if (expandedIds.value.has(id)) {
-    expandedIds.value.delete(id)
-  } else {
-    expandedIds.value.add(id)
-  }
-  // 触发响应式
+  if (expandedIds.value.has(id)) expandedIds.value.delete(id)
+  else expandedIds.value.add(id)
   expandedIds.value = new Set(expandedIds.value)
 }
-
 async function loadFavorites() {
+  const operation = loadScope.start()
   loading.value = true
   try {
-    const res = await fetch('/api/favorites', {
-      headers: { Authorization: 'Bearer ' + localStorage.getItem('token') }
-    })
-    const data = await res.json()
-    if (data.code === 200) {
-      favorites.value = data.data
-    }
-  } catch (e) {
-    showToast('加载失败: ' + e.message)
+    const result = await requestJson('/favorites', { signal: operation.signal })
+    if (operation.isCurrent()) favorites.value = result.data || []
+  } catch (error) {
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '加载失败')
   } finally {
-    loading.value = false
+    if (operation.isCurrent()) loading.value = false
   }
 }
-
 async function removeFavorite(id) {
+  const operation = deleteScope.start()
+  loadScope.cancel()
+  loading.value = false
   try {
-    const res = await fetch('/api/favorites/' + id, {
-      method: 'DELETE',
-      headers: { Authorization: 'Bearer ' + localStorage.getItem('token') }
-    })
-    const data = await res.json()
-    if (data.code === 200) {
-      showToast('已删除')
-      favorites.value = favorites.value.filter(f => f.id !== id)
-    }
-  } catch (e) {
-    showToast('删除失败: ' + e.message)
+    await requestJson('/favorites/' + encodeURIComponent(id), { method: 'DELETE', signal: operation.signal })
+    if (!operation.isCurrent()) return
+    showToast('已删除')
+    favorites.value = favorites.value.filter(f => f.id !== id)
+  } catch (error) {
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '删除失败')
   }
 }
-
 onMounted(loadFavorites)
 </script>
 

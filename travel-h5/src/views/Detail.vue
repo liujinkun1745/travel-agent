@@ -102,6 +102,8 @@ import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import SpotItem from '../components/SpotItem.vue'
 import BudgetTable from '../components/BudgetTable.vue'
+import { buildPlanContext } from '../utils/planContext.js'
+import { showToast } from 'vant'
 
 const router = useRouter()
 
@@ -123,11 +125,10 @@ onMounted(() => {
 })
 
 function handleConsult() {
-  const { city, days, totalBudget } = planData.value
-  // 拼接上下文消息，传递到对话页
-  const context = `去${city}玩${days}天，预算${totalBudget}元，有什么推荐和注意事项？`
-  sessionStorage.setItem('chatContext', context)
-  router.push('/chat')
+  try {
+    sessionStorage.setItem('chatContext', buildPlanContext(planData.value))
+    router.push('/chat')
+  } catch (error) { showToast(error.message) }
 }
 </script>
 

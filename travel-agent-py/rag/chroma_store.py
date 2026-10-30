@@ -1,124 +1,112 @@
-"""
-RAG 知识库 — 基于 ChromaDB
-Collections: spots, food, traffic, tips
-"""
+"""Optional, local-only vector RAG; inference runs in a cancellable subprocess."""
+import asyncio
+import importlib.util
 import json
 import os
-from typing import List, Dict, Optional
+from pathlib import Path
+import sys
+import subprocess
+import tempfile
 
-import chromadb
-from chromadb.config import Settings
-from sentence_transformers import SentenceTransformer
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class TravelRAGStore:
-    """旅游知识库 — ChromaDB 封装"""
+    COLLECTIONS = {'spots': '景点攻略', 'food': '美食推荐', 'traffic': '交通指南', 'tips': '旅行贴士'}
 
-    COLLECTIONS = {
-        "spots": "景点攻略",
-        "food": "美食推荐",
-        "traffic": "交通指南",
-        "tips": "旅行贴士"
-    }
+    def __init__(self, persist_path=None):
+        self.persist_path = Path(persist_path or ROOT / 'rag' / 'chroma_db')
+        self.model_path = Path(os.getenv('AGENT_RAG_MODEL_PATH', str(ROOT / '.cache' / 'embedding-model')))
+        self._client = self._embedder = None
 
-    def __init__(self, persist_path: str = None):
-        if persist_path is None:
-            persist_path = os.path.join(os.path.dirname(__file__), "chroma_db")
+    def get_stats(self):
+        enabled = os.getenv('AGENT_RAG_ENABLED', '').lower() == 'true'
+        model_cached = (self.model_path / 'modules.json').is_file()
+        index_present = (self.persist_path / 'chroma.sqlite3').is_file()
+        dependencies = all(importlib.util.find_spec(name) is not None for name in ['chromadb', 'sentence_transformers'])
+        return {'status': 'unverified' if enabled and model_cached and index_present and dependencies else 'degraded',
+                'enabled': enabled, 'model': 'cached_unverified' if model_cached else 'missing',
+                'index': 'present_unverified' if index_present else 'missing',
+                'dependencies': 'available' if dependencies else 'missing',
+                'source': '本地参考资料，非实时'}
 
-        self.persist_path = persist_path
-        self._client = None
-        self._embedder = None
+    def _load(self):
+        if self._client is not None:
+            return
+        from chromadb import PersistentClient
+        from chromadb.config import Settings
+        from sentence_transformers import SentenceTransformer
+        self._embedder = SentenceTransformer(str(self.model_path), local_files_only=True, cache_folder=str(ROOT / '.cache' / 'huggingface'))
+        self._client = PersistentClient(path=str(self.persist_path), settings=Settings(anonymized_telemetry=False))
 
-    @property
-    def client(self):
-        if self._client is None:
-            os.makedirs(self.persist_path, exist_ok=True)
-            self._client = chromadb.PersistentClient(
-                path=self.persist_path,
-                settings=Settings(anonymized_telemetry=False)
-            )
-        return self._client
-
-    @property
-    def embedder(self):
-        if self._embedder is None:
-            try:
-                # 仅使用本地缓存（避免 HuggingFace 网络超时阻塞请求）
-                # 设置 HF_HUB_OFFLINE=1 环境变量确保完全离线
-                import os as _os
-                _os.environ.setdefault("HF_HUB_OFFLINE", "1")
-                self._embedder = SentenceTransformer(
-                    'paraphrase-multilingual-MiniLM-L12-v2',
-                    local_files_only=True
-                )
-            except Exception as e:
-                print(f"[RAG] 警告: 无法加载本地 embedding 模型: {e}")
-                print("[RAG] RAG 检索将不可用，Agent 仍可正常规划（依赖工具+LLM 知识）")
-                self._embedder = False  # 用 False 标记失败，避免反复重试
-        return self._embedder if self._embedder is not False else None
-
-    def _get_or_create_collection(self, name: str):
-        try:
-            return self.client.get_collection(name)
-        except Exception:
-            return self.client.create_collection(name)
-
-    def index_documents(self, collection_name: str, docs: List[Dict]):
-        """批量入库文档"""
-        if collection_name not in self.COLLECTIONS:
-            raise ValueError(f"未知 Collection: {collection_name}")
-
-        col = self._get_or_create_collection(collection_name)
-
-        ids = [doc.get("id", str(hash(doc["text"]))) for doc in docs]
-        texts = [doc["text"] for doc in docs]
-        metadatas = [{k: str(v) for k, v in doc.items() if k != "text"} for doc in docs]
-        embeddings = self.embedder.encode(texts).tolist()
-
-        col.add(ids=ids, embeddings=embeddings, documents=texts, metadatas=metadatas)
-        return len(docs)
-
-    def search(self, query: str, n_results: int = 3, collection_name: str = None) -> List[Dict]:
-        """跨 Collection 搜索，或指定单个 Collection"""
-        # 模型未加载时直接返回空结果（RAG 不可用，降级到工具知识库）
-        embedder = self.embedder
-        if embedder is None:
+    def search(self, query, n_results=3, collection_name=None):
+        stats = self.get_stats()
+        if stats['status'] != 'unverified':
             return []
-
+        self._load()
+        embedding = self._embedder.encode([query]).tolist()
         results = []
-
-        collections = [collection_name] if collection_name else list(self.COLLECTIONS.keys())
-
-        for col_name in collections:
+        for name in ([collection_name] if collection_name else self.COLLECTIONS):
             try:
-                col = self.client.get_collection(col_name)
-                query_embedding = self.embedder.encode([query]).tolist()
-                col_results = col.query(query_embeddings=query_embedding, n_results=n_results)
-
-                for i, doc in enumerate(col_results.get("documents", [[]])[0]):
-                    meta = col_results.get("metadatas", [[]])[0][i] if col_results.get("metadatas") else {}
-                    results.append({
-                        "text": doc,
-                        "collection": col_name,
-                        "metadata": meta,
-                        "score": col_results.get("distances", [[]])[0][i] if col_results.get("distances") else None
-                    })
+                collection = self._client.get_collection(name)
+                count = collection.count()
+                if not count:
+                    continue
+                data = collection.query(query_embeddings=embedding, n_results=min(n_results, count))
+                for text in data.get('documents', [[]])[0]:
+                    results.append({'text': text, 'collection': name, 'source': '本地参考资料', 'realtime': False})
             except Exception:
                 continue
+        return results[:n_results]
 
-        return results
-
-    def get_stats(self) -> Dict:
-        """获取知识库统计"""
-        stats = {}
-        for name in self.COLLECTIONS:
+    async def retrieve(self, query, control, n_results=3):
+        control.check()
+        if self.get_stats()['status'] != 'unverified':
+            return []
+        env = dict(os.environ)
+        env.update(PYTHONDONTWRITEBYTECODE='1', HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
+                   HF_HOME=str(ROOT / '.cache' / 'huggingface'), XDG_CACHE_HOME=str(ROOT / '.cache'),
+                   TEMP=str(ROOT / '.cache'), TMP=str(ROOT / '.cache'), ANONYMIZED_TELEMETRY='False')
+        (ROOT / '.cache').mkdir(exist_ok=True)
+        # Synchronous spawn acquires the process handle before cancellation can
+        # interrupt; file-backed stdio avoids pipe reader threads on Windows.
+        with tempfile.TemporaryFile(dir=ROOT / '.cache') as query_file, tempfile.TemporaryFile(dir=ROOT / '.cache') as result_file:
+            query_file.write(query.encode('utf-8'))
+            query_file.seek(0)
+            process = subprocess.Popen(
+                [sys.executable, '-B', '-m', 'rag.chroma_store', str(self.persist_path), str(n_results)],
+                cwd=str(ROOT), env=env, stdin=query_file, stdout=result_file, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             try:
-                col = self.client.get_collection(name)
-                stats[name] = col.count()
-            except Exception:
-                stats[name] = 0
-        return stats
+                while process.poll() is None:
+                    await control.run(asyncio.sleep(.05))
+                control.check()
+                if process.returncode:
+                    return []
+                result_file.seek(0)
+                try:
+                    return json.load(result_file)
+                except (ValueError, UnicodeDecodeError):
+                    return []
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=2)
+
+    def index_documents(self, collection_name, docs):
+        if collection_name not in self.COLLECTIONS:
+            raise ValueError('未知知识库分类')
+        self._load()
+        collection = self._client.get_or_create_collection(collection_name)
+        collection.upsert(ids=[d['id'] for d in docs], documents=[d['text'] for d in docs],
+                          embeddings=self._embedder.encode([d['text'] for d in docs]).tolist(),
+                          metadatas=[{k: str(v) for k, v in d.items() if k != 'text'} for d in docs])
+        return len(docs)
 
 
-# 全局单例
 rag_store = TravelRAGStore()
+
+if __name__ == '__main__':
+    # A child only receives the current query; no chat/user state is persisted.
+    result = TravelRAGStore(sys.argv[1]).search(sys.stdin.buffer.read().decode('utf-8'), int(sys.argv[2]))
+    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode('utf-8'))

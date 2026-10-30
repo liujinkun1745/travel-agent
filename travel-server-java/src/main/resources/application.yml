@@ -1,73 +1,30 @@
 server:
-  port: 8080
-
-# ==============================================
-# H2 数据库（文件持久化）
-# ==============================================
+  port: 8081
 spring:
   datasource:
-    url: jdbc:h2:file:./data/traveldb;DB_CLOSE_DELAY=-1;MODE=MySQL
+    url: ${DB_URL:jdbc:h2:file:./data/traveldb;DB_CLOSE_DELAY=-1;MODE=MySQL}
     driver-class-name: org.h2.Driver
-    username: sa
-    password:
+    username: ${DB_USERNAME:sa}
+    password: ${DB_PASSWORD:}
   h2:
     console:
-      enabled: true
+      enabled: false
       path: /h2-console
   jpa:
     hibernate:
       ddl-auto: update
     show-sql: false
-    properties:
-      hibernate:
-        dialect: org.hibernate.dialect.H2Dialect
-
-# ==============================================
-# JWT 配置
-# ==============================================
 jwt:
-  secret: travel-agent-jwt-secret-key-2024-please-change-in-production
-  expiration: 604800000  # 7 天（毫秒）
-
-# ==============================================
-# 大模型配置（支持多提供商切换）
-# ==============================================
-llm:
-  # 当前使用的提供商: siliconflow / deepseek
-  provider: deepseek
-
-  # 硅基流动
-  siliconflow:
-    api-key: ${SILICONFLOW_API_KEY:your-siliconflow-api-key}
-    base-url: https://api.siliconflow.cn/v1/chat/completions
-    model: deepseek-ai/DeepSeek-V3
-    # 备选模型
-    # model: Qwen/Qwen2.5-7B-Instruct
-    # model: deepseek-ai/DeepSeek-R1
-
-  # DeepSeek
-  deepseek:
-    api-key: ${DEEPSEEK_API_KEY:your-deepseek-api-key}
-    base-url: https://api.deepseek.com/chat/completions
-    model: deepseek-chat
-
-  # HTTP 超时配置（秒）
-  connect-timeout: 30
-  read-timeout: 180
-  write-timeout: 30
-
-# ==============================================
-# Python Agent 服务配置
-# ==============================================
+  secret: ${JWT_SECRET}
+  expiration: 604800000
 agent:
-  base-url: http://localhost:5000
-  connect-timeout: 30
+  service-url: ${AGENT_SERVICE_URL:http://127.0.0.1:5000}
+  internal-token: ${AGENT_INTERNAL_TOKEN}
+  connect-timeout: 10
   read-timeout: 180
-
-# ==============================================
-# 日志
-# ==============================================
+app:
+  cors-origins: ${CORS_ORIGINS:http://localhost:5174,http://127.0.0.1:5174}
 logging:
   level:
-    com.travel: DEBUG
+    com.travel: INFO
     okhttp3: INFO

@@ -42,9 +42,8 @@ public class JwtUtils {
     /** 验证 token 是否有效 */
     public boolean validateToken(String token) {
         try {
-            parseToken(token);
-            return true;
-        } catch (JwtException e) {
+            return Long.parseLong(parseToken(token).getSubject()) > 0;
+        } catch (JwtException | IllegalArgumentException e) {
             return false;
         }
     }

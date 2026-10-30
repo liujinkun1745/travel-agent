@@ -1,54 +1,19 @@
 @echo off
-REM Maven Wrapper for Windows
-REM Downloads Maven 3.9.9 automatically if not cached, then runs mvn
-
-setlocal enabledelayedexpansion
-
+setlocal
 cd /d "%~dp0"
-
+set "TASK_CACHE=%~dp0..\.cache"
+set "TEMP=%TASK_CACHE%\tmp"
+set "TMP=%TEMP%"
+if not exist "%TEMP%" mkdir "%TEMP%"
+set MAVEN_OPTS=%MAVEN_OPTS% -Djava.io.tmpdir="%TEMP%" -Dfile.encoding=UTF-8
 set "MAVEN_VERSION=3.9.9"
-set "MAVEN_ZIP=apache-maven-%MAVEN_VERSION%-bin.zip"
-set "MAVEN_DIR=apache-maven-%MAVEN_VERSION%"
-set "MAVEN_CACHE=%USERPROFILE%\.m2\wrapper\dists\%MAVEN_DIR%"
-
-REM Check if Maven already cached
-if exist "%MAVEN_CACHE%\bin\mvn.cmd" (
-    set "MVN_CMD=%MAVEN_CACHE%\bin\mvn.cmd"
-    goto :run
-)
-
-REM Download Maven
-echo Downloading Maven %MAVEN_VERSION%...
-if not exist "%MAVEN_CACHE%" mkdir "%MAVEN_CACHE%\.."
-
-REM Try multiple mirrors
-powershell -Command "& {[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://dlcdn.apache.org/maven/maven-3/%MAVEN_VERSION%/binaries/%MAVEN_ZIP%' -OutFile '%TEMP%\%MAVEN_ZIP%'}" 2>nul
-if not exist "%TEMP%\%MAVEN_ZIP%" (
-    powershell -Command "& {[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://archive.apache.org/dist/maven/maven-3/%MAVEN_VERSION%/binaries/%MAVEN_ZIP%' -OutFile '%TEMP%\%MAVEN_ZIP%'}"
-)
-
-if not exist "%TEMP%\%MAVEN_ZIP%" (
-    echo ERROR: Failed to download Maven.
-    echo Please download manually: https://maven.apache.org/download.cgi
-    echo Extract to: %MAVEN_CACHE%
-    exit /b 1
-)
-
-echo Extracting Maven...
-powershell -Command "Expand-Archive -Path '%TEMP%\%MAVEN_ZIP%' -DestinationPath '%MAVEN_CACHE%\..' -Force"
-del "%TEMP%\%MAVEN_ZIP%" 2>nul
-
-if exist "%MAVEN_CACHE%\bin\mvn.cmd" (
-    set "MVN_CMD=%MAVEN_CACHE%\bin\mvn.cmd"
-    echo Maven %MAVEN_VERSION% ready.
-) else (
-    echo ERROR: Maven extraction failed.
-    exit /b 1
-)
-
+set "TASK_MAVEN_HOME=%TASK_CACHE%\maven\apache-maven-%MAVEN_VERSION%"
+if defined MAVEN_HOME if exist "%MAVEN_HOME%\bin\mvn.cmd" set "TASK_MAVEN_HOME=%MAVEN_HOME%"
+if exist "%TASK_MAVEN_HOME%\bin\mvn.cmd" goto run
+set "TASK_MAVEN_ZIP=%TASK_CACHE%\apache-maven-%MAVEN_VERSION%-bin.zip"
+set "TASK_MAVEN_URL=https://archive.apache.org/dist/maven/maven-3/%MAVEN_VERSION%/binaries/apache-maven-%MAVEN_VERSION%-bin.zip"
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Invoke-WebRequest -UseBasicParsing -Uri '%TASK_MAVEN_URL%' -OutFile '%TASK_MAVEN_ZIP%'; $expected=((Invoke-WebRequest -UseBasicParsing -Uri '%TASK_MAVEN_URL%.sha512').Content.Trim() -split '\s+')[0]; if($expected -notmatch '^[a-fA-F0-9]{128}$' -or (Get-FileHash -LiteralPath '%TASK_MAVEN_ZIP%' -Algorithm SHA512).Hash -ne $expected){throw 'Maven checksum mismatch'}; Expand-Archive -LiteralPath '%TASK_MAVEN_ZIP%' -DestinationPath '%TASK_CACHE%\maven' -Force"
+if errorlevel 1 exit /b 1
 :run
-%MVN_CMD% %*
-goto :end
-
-:end
-endlocal
+call "%TASK_MAVEN_HOME%\bin\mvn.cmd" "-Dmaven.repo.local=%TASK_CACHE%\m2" -s "%~dp0.mvn\settings.xml" %*
+exit /b %errorlevel%

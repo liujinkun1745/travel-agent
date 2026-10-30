@@ -8,6 +8,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.util.Map;
+import com.travel.server.gateway.OperationContext;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -30,38 +33,33 @@ public class TravelService {
     /**
      * 生成旅游规划 — 通过 Python Agent
      */
-    public TravelRecommendVO recommend(String city, Double budget, Integer days) {
-        try {
-            JsonNode response = agentGateway.plan(city, budget, days, null);
-            return parseAgentResponse(response);
-        } catch (IOException e) {
-            log.error("Agent 规划失败", e);
-            TravelRecommendVO errorResult = new TravelRecommendVO();
-            errorResult.setSuccess(false);
-            errorResult.setError("Agent 服务暂时不可用: " + e.getMessage());
-            return errorResult;
-        }
+    public TravelRecommendVO recommend(String city, BigDecimal budget, Integer days, OperationContext operation) throws IOException {
+        var result = new java.util.concurrent.atomic.AtomicReference<TravelRecommendVO>();
+        recommendStream(city, budget, days, ignored -> {}, result::set, operation);
+        if (result.get() == null || !Boolean.TRUE.equals(result.get().getSuccess()))
+            throw new com.travel.server.gateway.AgentException("INVALID_PLAN", "行程校验失败");
+        return result.get();
     }
 
     /**
      * 流式 AI 对话 — 通过 Python Agent
      */
-    public void chat(String message, String sessionId, Consumer<String> chunkConsumer) throws IOException {
-        agentGateway.chat(message, sessionId, chunkConsumer);
+    public void chat(String message, String sessionId, List<Map<String, String>> history, Consumer<String> chunkConsumer, OperationContext operation) throws IOException {
+        agentGateway.chat(message, sessionId, history, chunkConsumer, operation);
     }
 
     /**
      * 流式旅游规划 — 通过 Python Agent SSE
      */
-    public void recommendStream(String city, Double budget, Integer days,
+    public void recommendStream(String city, BigDecimal budget, Integer days,
                                  Consumer<String> progressConsumer,
-                                 Consumer<TravelRecommendVO> resultConsumer) throws IOException {
+                                 Consumer<TravelRecommendVO> resultConsumer, OperationContext operation) throws IOException {
         agentGateway.planStream(city, budget, days, null,
                 progressConsumer,
                 resultData -> {
                     TravelRecommendVO vo = parseAgentResponse(resultData);
                     resultConsumer.accept(vo);
-                }
+                }, operation
         );
     }
 
@@ -86,7 +84,7 @@ public class TravelService {
                     result.setDays(node.path("days").asInt());
                 }
                 if (node.has("totalBudget") && !node.path("totalBudget").isNull()) {
-                    result.setTotalBudget(node.path("totalBudget").asInt());
+                    result.setTotalBudget(node.path("totalBudget").decimalValue());
                 }
 
                 // 解析每日行程
@@ -108,11 +106,11 @@ public class TravelService {
                 // 解析预算明细
                 JsonNode budget = node.path("budgetBreakdown");
                 TravelRecommendVO.BudgetBreakdown breakdown = new TravelRecommendVO.BudgetBreakdown();
-                breakdown.setAccommodation(budget.path("accommodation").asInt());
-                breakdown.setFood(budget.path("food").asInt());
-                breakdown.setTransportation(budget.path("transportation").asInt());
-                breakdown.setTickets(budget.path("tickets").asInt());
-                breakdown.setOther(budget.path("other").asInt());
+                breakdown.setAccommodation(budget.path("accommodation").decimalValue());
+                breakdown.setFood(budget.path("food").decimalValue());
+                breakdown.setTransportation(budget.path("transportation").decimalValue());
+                breakdown.setTickets(budget.path("tickets").decimalValue());
+                breakdown.setOther(budget.path("other").decimalValue());
                 result.setBudgetBreakdown(breakdown);
 
                 // 解析 tips / warnings
@@ -130,7 +128,7 @@ public class TravelService {
         } catch (Exception e) {
             log.error("解析 Agent 响应失败", e);
             result.setSuccess(false);
-            result.setError("Agent 响应解析失败: " + e.getMessage());
+            result.setError("AI 服务返回了无效行程");
         }
 
         return result;

@@ -13,6 +13,9 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.util.stream.Collectors;
+import jakarta.validation.ConstraintViolationException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * 全局异常处理
@@ -55,6 +58,18 @@ public class GlobalExceptionHandler {
         return Result.fail(403, "无权限访问");
     }
 
+    @ExceptionHandler(NoResourceFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public Result<Void> handleMissingResource(NoResourceFoundException error) {
+        return Result.fail(404, "接口不存在");
+    }
+
+    @ExceptionHandler({ConstraintViolationException.class, HttpMessageNotReadableException.class})
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleInvalidRequest(Exception error) {
+        return Result.fail(400, "请求参数无效");
+    }
+
     /**
      * 处理其他未捕获异常
      */
@@ -62,6 +77,6 @@ public class GlobalExceptionHandler {
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     public Result<Void> handleException(Exception e) {
         log.error("服务器内部错误", e);
-        return Result.fail(500, "服务器内部错误: " + e.getMessage());
+        return Result.fail(500, "服务器内部错误，请稍后重试");
     }
 }

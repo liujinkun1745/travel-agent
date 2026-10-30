@@ -1,193 +1,134 @@
-"""
-旅游规划 Agent — RAG检索 → 提示词组装 → LLM⇄Tool回路 → JSON校验
-
-Flow: RAGRetrieve → PlanBuild → LLM⇄ToolNode → ValidateNode
-"""
+"""Typed itinerary generation and validation, with one request-wide deadline."""
 import json
-import re
-from typing import Dict, Optional, Generator
-from queue import Queue
-from threading import Thread
+import anyio
+from decimal import Decimal
+from typing import Annotated, Literal
 
-from agents.base_agent import BaseAgent
-from tools.travel_tools import (
-    SEARCH_SPOT_TOOL, CHECK_TICKET_TOOL, CALC_BUDGET_TOOL, PLAN_DONE_TOOL
-)
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from agents.base_agent import AgentError, BaseAgent, RequestControl
+from tools.travel_tools import SEARCH_SPOT_TOOL, CHECK_TICKET_TOOL, CALC_BUDGET_TOOL, PLAN_DONE_TOOL, execute_calc_budget
 from rag.chroma_store import rag_store
 
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Money = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2, allow_inf_nan=False)]
 
-TRAVEL_PLANNER_PROMPT = """你是一个旅游规划 API。你接收用户请求，调用工具获取数据，然后输出 JSON。
 
-步骤：
-1. 用 search_spot 查询所有景点信息
-2. 用 check_ticket 确认门票
-3. 用 calc_budget 核算预算
-4. 最终输出 **一行纯 JSON**，不含任何其他文字
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra='forbid')
 
-**输出格式（严格遵守，不要 markdown，不要解释）：**
-{"success":true,"city":"城市","days":N,"totalBudget":N,"dailyItinerary":[{"day":1,"date":"第1天","morning":{"spot":"景点","duration":"时长","ticket":"价格","transportation":"交通","description":"介绍"},"afternoon":{...},"evening":{...}}],"budgetBreakdown":{"accommodation":N,"food":N,"transportation":N,"tickets":N,"other":N},"tips":["..."],"warnings":["..."]}
 
-**规则（违反将导致解析失败）：**
-- 最终输出必须是纯 JSON，不能包含 markdown、表格、``` 标记或任何说明文字
-- 每个景点的 spot/duration/ticket/transportation/description 必须来自工具查询
-- 交通必须具体到"地铁X号线XX站"
-- 预算各项之和必须等于 totalBudget"""
+class Slot(StrictModel):
+    spot: Text
+    duration: Text
+    ticket: Text
+    transportation: Text
+    description: Text
+
+
+class Day(StrictModel):
+    day: Annotated[int, Field(strict=True, ge=1)]
+    date: Text
+    morning: Slot
+    afternoon: Slot
+    evening: Slot
+
+
+class Breakdown(StrictModel):
+    accommodation: Money
+    food: Money
+    transportation: Money
+    tickets: Money
+    other: Money
+
+
+class Itinerary(StrictModel):
+    success: Literal[True]
+    city: Text
+    days: Annotated[int, Field(strict=True, ge=1, le=30)]
+    totalBudget: Money
+    dailyItinerary: list[Day]
+    budgetBreakdown: Breakdown
+    tips: list[Text] = Field(default_factory=list)
+    warnings: list[Text] = Field(default_factory=list)
+
+
+TRAVEL_PLANNER_PROMPT = '''你是旅游规划 API。先查询工具提供的本地参考资料，输出一份纯 JSON 行程，不输出 Markdown。
+工具数据和预算都是估算，不能声称已查询实时价格、预约或交通状态；提醒用户通过官方渠道核实。
+JSON 格式：{"success":true,"city":"城市","days":1,"totalBudget":100.01,"dailyItinerary":[{"day":1,"date":"第1天","morning":{"spot":"景点","duration":"时长","ticket":"参考价格","transportation":"交通","description":"介绍"},"afternoon":同结构,"evening":同结构}],"budgetBreakdown":{"accommodation":0,"food":35,"transportation":20,"tickets":25,"other":20.01},"tips":[],"warnings":[]}
+天数和城市必须与请求一致，day 从 1 连续递增，每天三个时段所有字段必填非空。所有预算项为非负数且最多两位小数；各项相加等于 totalBudget，totalBudget 不得超过用户预算。住宿按 days-1 晚估算。预算不足时明确失败，不要生成负费用。'''
 
 
 class TravelAgent(BaseAgent):
-    """旅游规划 Agent"""
-
     def __init__(self):
-        super().__init__(
-            system_prompt=TRAVEL_PLANNER_PROMPT,
-            tools=[SEARCH_SPOT_TOOL, CHECK_TICKET_TOOL, CALC_BUDGET_TOOL, PLAN_DONE_TOOL],
-            temperature=0.7,
-            max_tool_rounds=10,  # 规划需要多轮工具调用
-            rag_store=rag_store,
-            done_tool_names={"travel_plan_done"}
-        )
+        # RAG retrieval happens once under request control; tools use the bounded local reference table.
+        super().__init__(TRAVEL_PLANNER_PROMPT, tools=[SEARCH_SPOT_TOOL, CHECK_TICKET_TOOL, CALC_BUDGET_TOOL, PLAN_DONE_TOOL], max_tool_rounds=10)
 
-    def plan(self, session_id: str, city: str, budget: float, days: int) -> Dict:
-        """生成旅游规划，返回结构化数据"""
-        # 设置旅行上下文
-        self.memory.set_travel_context(session_id, city, budget, days)
-
-        # Step 1: RAG 检索 — 获取城市背景知识
-        rag_context = ""
-        if rag_store:
-            rag_results = rag_store.search(f"{city} 旅游 景点 攻略", n_results=5)
-            if rag_results:
-                rag_context = "\n".join([f"- {r['text'][:300]}" for r in rag_results])
-
-        # Step 2: 构建增强提示词
-        rag_section = ""
-        if rag_context:
-            rag_section = "参考信息（来自知识库）：\n" + rag_context
-
-        user_message = f"""请为我规划一次旅行：
-- 目的地：{city}
-- 预算：{budget}元
-- 天数：{days}天
-
-{rag_section}
-
-请严格按照流程：先用工具查询景点信息，再输出完整 JSON 行程。"""
-
-        # Step 3: Agent Tool Calling Loop
-        response_text = self.run_tool_loop(session_id, user_message)
-
-        # Step 4: JSON 提取和校验
-        return self._parse_and_validate(response_text, city, budget, days)
-
-    def plan_stream(self, session_id: str, city: str, budget: float, days: int) -> Generator:
-        """流式版本的旅游规划 — 通过 SSE 推送进度事件"""
-        q = Queue()
-
-        def progress_callback(step, message):
-            q.put({"type": "progress", "step": step, "message": message})
-
-        def run():
-            try:
-                self.memory.set_travel_context(session_id, city, budget, days)
-
-                # RAG 检索
-                q.put({"type": "progress", "step": "rag",
-                        "message": f"正在检索{city}的旅游信息..."})
-                rag_context = ""
-                if rag_store:
-                    rag_results = rag_store.search(f"{city} 旅游 景点 攻略", n_results=5)
-                    if rag_results:
-                        rag_context = "\n".join([f"- {r['text'][:300]}" for r in rag_results])
-
-                rag_section = ""
-                if rag_context:
-                    rag_section = "参考信息（来自知识库）：\n" + rag_context
-
-                user_message = f"""请为我规划一次旅行：
-- 目的地：{city}
-- 预算：{budget}元
-- 天数：{days}天
-
-{rag_section}
-
-请严格按照流程：先用工具查询景点信息，再输出完整 JSON 行程。"""
-
-                response_text = self.run_tool_loop(session_id, user_message,
-                                                    on_progress=progress_callback)
-                result = self._parse_and_validate(response_text, city, budget, days)
-                result["session_id"] = session_id
-                q.put({"type": "result", "data": result})
-            except Exception as e:
-                q.put({"type": "error", "message": str(e)})
-
-        # 后台线程执行规划
-        t = Thread(target=run, daemon=True)
-        t.start()
-
-        # 主线程 yield SSE 事件
-        while True:
-            item = q.get()
-            yield item
-            if item["type"] in ("result", "error"):
-                break
-
-    def _parse_and_validate(self, response: str, city: str, budget: float, days: int) -> Dict:
-        """从 Agent 响应中提取 JSON 并校验"""
-        result = {
-            "success": False,
-            "city": city,
-            "days": days,
-            "totalBudget": int(budget),
-            "error": None,
-            "rawResponse": response
-        }
-
+    def _parse_and_validate(self, response, city, budget, days):
         try:
-            # JSON 提取降级链（兼容更多 LLM 输出格式）
-            json_str = None
-            patterns = [
-                r'```json\s*([\s\S]*?)```',   # ```json ... ``` (灵活空白)
-                r'```\s*([\s\S]*?)```',       # ``` ... ``` (灵活空白)
-            ]
-            for p in patterns:
-                m = re.search(p, response)
-                if m:
-                    json_str = m.group(1).strip()
-                    break
+            data = json.loads(response, parse_float=Decimal)
+            plan = Itinerary.model_validate(data)
+            if plan.city != city or plan.days != days:
+                raise ValueError('城市或天数与请求不一致')
+            if len(plan.dailyItinerary) != days or [d.day for d in plan.dailyItinerary] != list(range(1, days + 1)):
+                raise ValueError('每日行程数量或序号无效')
+            if sum(plan.budgetBreakdown.model_dump().values()) != plan.totalBudget or plan.totalBudget > Decimal(str(budget)):
+                raise ValueError('预算不平衡或超出请求上限')
+            result = plan.model_dump(mode='python')
+            result['estimated'] = True
+            result['warnings'].append('本行程及费用来自本地参考资料和模型估算，请出行前通过官方渠道核实。')
+            return result
+        except (ValueError, TypeError):
+            return {'success': False, 'city': city, 'days': days, 'error': '规划结果未通过行程或预算校验', 'code': 'plan_validation_failed'}
 
-            if not json_str:
-                # 尝试找到最外层的 { ... } 配对
-                start = response.find('{')
-                end = response.rfind('}')
-                if start != -1 and end != -1 and end > start:
-                    json_str = response[start:end + 1]
-
-            if json_str:
-                data = json.loads(json_str)
-
-                # 校验必要字段
-                if "dailyItinerary" in data and len(data["dailyItinerary"]) > 0:
-                    result["success"] = True
-                    result["city"] = data.get("city", city)
-                    result["days"] = data.get("days", days)
-                    result["totalBudget"] = data.get("totalBudget", int(budget))
-                    result["dailyItinerary"] = data.get("dailyItinerary", [])
-                    result["budgetBreakdown"] = data.get("budgetBreakdown", {})
-                    result["tips"] = data.get("tips", [])
-                    result["warnings"] = data.get("warnings", [])
-                    result["error"] = None
+    async def _plan_events(self, session_id, city, budget, days, history=None, user_preferences=None, control=None):
+        control = control or RequestControl()
+        control.check()
+        # Enforce the same accommodation estimate even if the model omits calc_budget.
+        try:
+            execute_calc_budget(budget, days, city)
+        except ValueError as exc:
+            raise AgentError('预算不足以支付估算住宿费用', 'budget_insufficient') from exc
+        yield {'type': 'progress', 'message': '正在检索本地参考资料并规划行程…'}
+        context = await rag_store.retrieve(f'{city} 旅游 景点 攻略', control, 5)
+        message = f'目的地：{city}\n预算上限：{budget}元\n天数：{days}天'
+        if user_preferences:
+            message += f'\n偏好：{user_preferences}'
+        response = ''
+        upstream = self.run_tool_loop_stream(session_id, message, history=history, control=control,
+            context='\n'.join(r['text'][:300] for r in context), final_only=True, progress_events=True)
+        try:
+            async for item in upstream:
+                if isinstance(item, dict):
+                    yield item
                 else:
-                    result["error"] = "AI 未返回有效行程数据"
-            else:
-                result["error"] = "未能从 Agent 响应中提取 JSON"
+                    response += item
+        finally:
+            with anyio.move_on_after(2, shield=True):
+                await upstream.aclose()
+        control.check()
+        result = self._parse_and_validate(response, city, budget, days)
+        if not result['success']:
+            yield {'type': 'error', 'error': result['error'], 'code': result['code']}
+        else:
+            result['request_id'] = session_id
+            result['session_id'] = session_id
+            yield {'type': 'result', 'data': result}
 
-        except json.JSONDecodeError as e:
-            result["error"] = f"JSON 解析失败: {str(e)}"
-        except Exception as e:
-            result["error"] = f"规划校验失败: {str(e)}"
+    async def plan(self, session_id, city, budget, days, history=None, user_preferences=None, control=None):
+        async for event in self._plan_events(session_id, city, budget, days, history, user_preferences, control):
+            if event['type'] == 'result':
+                return event['data']
+            if event['type'] == 'error':
+                return {'success': False, 'city': city, 'days': days, 'error': event['error'], 'code': event['code']}
 
-        return result
+    async def plan_stream(self, **kwargs):
+        upstream = self._plan_events(**kwargs)
+        try:
+            async for event in upstream:
+                yield event
+        finally:
+            with anyio.move_on_after(2, shield=True):
+                await upstream.aclose()
 
 
-# 全局单例
 travel_agent = TravelAgent()

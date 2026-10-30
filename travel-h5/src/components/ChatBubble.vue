@@ -6,15 +6,18 @@
     </div>
     <div class="bubble-footer" v-if="showTime || message.role === 'ai'">
       <span class="message-time" v-if="showTime">{{ formatTime }}</span>
-      <span v-if="message.role === 'ai' && message.content && !isStreaming"
+      <span v-if="message.role === 'ai' && message.content && !isStreaming && (!message.status || message.status === 'complete')"
             class="fav-btn" @click="$emit('favorite', message)">⭐ 收藏</span>
+      <span v-if="message.status === 'failed' || message.status === 'cancelled'" class="message-time">
+        {{ message.error || '回复未完成，可重新发送' }}
+      </span>
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { marked } from 'marked'
+import { renderMarkdown } from '../utils/markdown.js'
 
 const props = defineProps({
   message: { type: Object, required: true },
@@ -37,21 +40,11 @@ const formatTime = computed(() => {
   return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`
 })
 
-// 简易 HTML 安全过滤（移除 script 标签和事件处理器）
-function sanitizeHtml(html) {
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<script\b[^>]*\/>/gi, '')
-    .replace(/\son\w+\s*=\s*"[^"]*"/gi, '')
-    .replace(/\son\w+\s*=\s*'[^']*'/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-}
-
 // AI 消息渲染为 markdown HTML
 const renderedContent = computed(() => {
   if (props.message.role === 'user') return ''
   if (!props.message.content) return ''
-  return sanitizeHtml(marked.parse(props.message.content))
+  return renderMarkdown(props.message.content)
 })
 </script>
 

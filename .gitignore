@@ -48,3 +48,9 @@ travel-server-java/data/
 # ===== 密钥 / 敏感信息 =====
 .env
 .env.local
+deepseek.local.json
+
+# Project-local verification caches
+.cache/
+**/.test-deps/
+**/.pytest_cache/

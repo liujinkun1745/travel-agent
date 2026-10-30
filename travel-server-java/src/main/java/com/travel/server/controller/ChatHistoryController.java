@@ -8,33 +8,34 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
+import com.travel.server.service.ChatHistoryService;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.validation.annotation.Validated;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Max;
 
 @RestController
 @RequestMapping("/api/chat")
+@Validated
 public class ChatHistoryController {
 
     private final ChatMessageRepository chatMessageRepository;
+    private final ChatHistoryService history;
 
-    public ChatHistoryController(ChatMessageRepository chatMessageRepository) {
+    public ChatHistoryController(ChatMessageRepository chatMessageRepository, ChatHistoryService history) {
         this.chatMessageRepository = chatMessageRepository;
+        this.history = history;
     }
 
     /** 获取当前用户的对话会话列表 */
     @GetMapping("/sessions")
-    public Result<?> getSessions() {
+    public Result<?> getSessions(@RequestParam(defaultValue = "0") @Min(0) int page,
+                                 @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
         Long userId = getCurrentUserId();
-        List<String> sessionIds = chatMessageRepository.findDistinctSessionIdsByUserId(userId);
-        return Result.ok(sessionIds.stream().map(sid -> {
-            List<ChatMessage> msgs = chatMessageRepository
-                    .findByUserIdAndSessionIdOrderByCreatedAtAsc(userId, sid);
-            ChatMessage last = msgs.isEmpty() ? null : msgs.get(msgs.size() - 1);
-            return Map.of(
-                    "sessionId", sid,
-                    "messageCount", msgs.size(),
-                    "lastMessage", last != null ? last.getContent().substring(0, Math.min(50, last.getContent().length())) : "",
-                    "lastTime", last != null ? last.getCreatedAt().toString() : ""
-            );
-        }).toList());
+        var result = chatMessageRepository.findSessionSummaries(userId,PageRequest.of(page,size));
+        return Result.ok(Map.of("content",result.getContent(),"number",result.getNumber(),
+                "size",result.getSize(),"totalElements",result.getTotalElements(),
+                "totalPages",result.getTotalPages(),"last",result.isLast()));
     }
 
     /** 获取某个会话的全部消息 */
@@ -50,7 +51,7 @@ public class ChatHistoryController {
     @DeleteMapping("/sessions/{sessionId}")
     public Result<?> deleteSession(@PathVariable String sessionId) {
         Long userId = getCurrentUserId();
-        chatMessageRepository.deleteByUserIdAndSessionId(userId, sessionId);
+        history.delete(userId, sessionId);
         return Result.ok(Map.of("message", "已删除"));
     }
 

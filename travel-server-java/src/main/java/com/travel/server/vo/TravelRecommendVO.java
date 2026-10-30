@@ -1,6 +1,7 @@
 package com.travel.server.vo;
 
 import java.util.List;
+import java.math.BigDecimal;
 
 /**
  * 旅游推荐响应
@@ -10,7 +11,7 @@ public class TravelRecommendVO {
     private Boolean success;
     private String city;
     private Integer days;
-    private Integer totalBudget;
+    private BigDecimal totalBudget;
     private List<DailyItinerary> dailyItinerary;
     private BudgetBreakdown budgetBreakdown;
     private List<String> tips;
@@ -25,8 +26,8 @@ public class TravelRecommendVO {
     public void setCity(String city) { this.city = city; }
     public Integer getDays() { return days; }
     public void setDays(Integer days) { this.days = days; }
-    public Integer getTotalBudget() { return totalBudget; }
-    public void setTotalBudget(Integer totalBudget) { this.totalBudget = totalBudget; }
+    public BigDecimal getTotalBudget() { return totalBudget; }
+    public void setTotalBudget(BigDecimal totalBudget) { this.totalBudget = totalBudget; }
     public List<DailyItinerary> getDailyItinerary() { return dailyItinerary; }
     public void setDailyItinerary(List<DailyItinerary> dailyItinerary) { this.dailyItinerary = dailyItinerary; }
     public BudgetBreakdown getBudgetBreakdown() { return budgetBreakdown; }
@@ -90,21 +91,21 @@ public class TravelRecommendVO {
      * 预算明细
      */
     public static class BudgetBreakdown {
-        private Integer accommodation;
-        private Integer food;
-        private Integer transportation;
-        private Integer tickets;
-        private Integer other;
+        private BigDecimal accommodation;
+        private BigDecimal food;
+        private BigDecimal transportation;
+        private BigDecimal tickets;
+        private BigDecimal other;
 
-        public Integer getAccommodation() { return accommodation; }
-        public void setAccommodation(Integer accommodation) { this.accommodation = accommodation; }
-        public Integer getFood() { return food; }
-        public void setFood(Integer food) { this.food = food; }
-        public Integer getTransportation() { return transportation; }
-        public void setTransportation(Integer transportation) { this.transportation = transportation; }
-        public Integer getTickets() { return tickets; }
-        public void setTickets(Integer tickets) { this.tickets = tickets; }
-        public Integer getOther() { return other; }
-        public void setOther(Integer other) { this.other = other; }
+        public BigDecimal getAccommodation() { return accommodation; }
+        public void setAccommodation(BigDecimal accommodation) { this.accommodation = accommodation; }
+        public BigDecimal getFood() { return food; }
+        public void setFood(BigDecimal food) { this.food = food; }
+        public BigDecimal getTransportation() { return transportation; }
+        public void setTransportation(BigDecimal transportation) { this.transportation = transportation; }
+        public BigDecimal getTickets() { return tickets; }
+        public void setTickets(BigDecimal tickets) { this.tickets = tickets; }
+        public BigDecimal getOther() { return other; }
+        public void setOther(BigDecimal other) { this.other = other; }
     }
 }

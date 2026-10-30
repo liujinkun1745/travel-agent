@@ -1,46 +1,74 @@
-import axios from 'axios'
-import { showToast } from 'vant'
+import { authGeneration, onAuthInvalidated } from './authSession.js'
+import { useAuthStore } from '../stores/auth.js'
+import { consumeSSE } from './sse.js'
 
-const request = axios.create({
-  baseURL: '/api',
-  timeout: 120000 // 2 分钟，给 AI 响应足够时间
-})
+export const REQUEST_TIMEOUT = 190000
 
-// 请求拦截器 — 注入 JWT token
-request.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('token')
-    if (token) {
-      config.headers.Authorization = 'Bearer ' + token
-    }
-    return config
-  },
-  (error) => Promise.reject(error)
-)
-
-// 响应拦截器 - 统一错误处理
-request.interceptors.response.use(
-  (response) => {
-    const { data } = response
-    if (data.code && data.code !== 200) {
-      showToast(data.message || '请求失败')
-      return Promise.reject(new Error(data.message))
-    }
-    return data
-  },
-  (error) => {
-    // 401 → 跳转登录页
-    if (error.response?.status === 401) {
-      localStorage.removeItem('token')
-      localStorage.removeItem('user')
-      window.location.hash = '#/login'
-      showToast('请先登录')
-      return Promise.reject(error)
-    }
-    const message = error.response?.data?.message || error.message || '网络错误'
-    showToast(message)
-    return Promise.reject(error)
+async function perform(path, options = {}, streamOptions) {
+  const { signal, auth = true, timeout = REQUEST_TIMEOUT, ...init } = options
+  const controller = new AbortController()
+  const epoch = authGeneration()
+  const token = localStorage.getItem('token') || ''
+  const abort = () => controller.abort(signal?.reason)
+  if (signal?.aborted) abort()
+  signal?.addEventListener('abort', abort, { once: true })
+  const unsubscribe = onAuthInvalidated(() => controller.abort())
+  const timer = setTimeout(() => controller.abort(new DOMException('AI 响应超时，请重试', 'TimeoutError')), timeout)
+  const headers = new Headers(init.headers)
+  if (auth && token) headers.set('Authorization', 'Bearer ' + token)
+  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  const checkCurrent = () => {
+    if (controller.signal.aborted) throw controller.signal.reason || new DOMException('请求已取消', 'AbortError')
+    if (epoch !== authGeneration() || token !== (localStorage.getItem('token') || '')) throw new DOMException('身份已变更', 'AbortError')
   }
-)
+  try {
+    checkCurrent()
+    const response = await fetch('/api' + path, { ...init, headers, signal: controller.signal })
+    checkCurrent()
+    if (response.status === 401 && auth) {
+      useAuthStore().logout()
+      if (globalThis.window) window.location.hash = '#/login'
+      throw new DOMException('登录已过期，请重新登录', 'AbortError')
+    }
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}))
+      checkCurrent()
+      const error = new Error(payload.error || payload.message || '请求失败: HTTP ' + response.status)
+      error.code = payload.code || response.status
+      throw error
+    }
+    if (streamOptions) {
+      if (!response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('服务器未返回 SSE 数据流')
+      const result = await consumeSSE(response.body, { ...streamOptions, signal: controller.signal, onEvent: async event => {
+        checkCurrent()
+        await streamOptions.onEvent?.(event)
+        checkCurrent()
+      } })
+      checkCurrent()
+      return result
+    }
+    const result = await response.json()
+    checkCurrent()
+    if (result.code === 401 && auth) {
+      useAuthStore().logout()
+      if (globalThis.window) window.location.hash = '#/login'
+      throw new DOMException('登录已过期，请重新登录', 'AbortError')
+    }
+    if (result.code && result.code !== 200) {
+      const error = new Error(result.error || result.message || '请求失败')
+      error.code = result.code
+      throw error
+    }
+    return result
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason || new DOMException('请求已取消', 'AbortError')
+    throw error
+  } finally {
+    clearTimeout(timer)
+    unsubscribe()
+    signal?.removeEventListener('abort', abort)
+  }
+}
 
-export default request
+export const requestJson = (path, options) => perform(path, options)
+export const requestStream = (path, options, streamOptions) => perform(path, options, streamOptions)

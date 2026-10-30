@@ -41,46 +41,38 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, onUnmounted } from 'vue'
+import { useRouter, onBeforeRouteLeave } from 'vue-router'
 import { showToast } from 'vant'
+import { createRequestScope, isCancellation } from '../utils/authSession.js'
+import { requestJson } from '../utils/request.js'
 
 const router = useRouter()
 const username = ref('')
 const password = ref('')
 const confirmPassword = ref('')
 const loading = ref(false)
+const registerScope = createRequestScope()
+onBeforeRouteLeave(() => registerScope.cancel())
+onUnmounted(() => registerScope.dispose())
 
 async function handleRegister() {
-  if (!username.value || !password.value) {
-    showToast('请填写用户名和密码')
-    return
-  }
-  if (password.value !== confirmPassword.value) {
-    showToast('两次密码不一致')
-    return
-  }
+  if (loading.value) return
+  if (!username.value || !password.value) { showToast('请填写用户名和密码'); return }
+  if (password.value !== confirmPassword.value) { showToast('两次密码不一致'); return }
+  const operation = registerScope.start()
   loading.value = true
   try {
-    const res = await fetch('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username: username.value,
-        password: password.value
-      })
+    await requestJson('/auth/register', {
+      method: 'POST', auth: false, body: JSON.stringify({ username: username.value, password: password.value }), signal: operation.signal
     })
-    const data = await res.json()
-    if (data.code === 200) {
-      showToast('注册成功')
-      router.push('/login')
-    } else {
-      showToast(data.message || '注册失败')
-    }
-  } catch (e) {
-    showToast('网络错误')
+    if (!operation.isCurrent()) return
+    showToast('注册成功')
+    router.push('/login')
+  } catch (error) {
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '注册失败')
   } finally {
-    loading.value = false
+    if (operation.isCurrent()) loading.value = false
   }
 }
 </script>

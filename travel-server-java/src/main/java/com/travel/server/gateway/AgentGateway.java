@@ -1,223 +1,131 @@
 package com.travel.server.gateway;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import okhttp3.*;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.*;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-/**
- * Agent 网关 — 调用 Python Agent 服务 (localhost:5000)
- * 替代直接调大模型 API，由 Agent 层负责 Tool Calling + RAG + Memory
- */
 @Component
 public class AgentGateway {
+    private final OkHttpClient client;
+    private final ObjectMapper mapper;
+    private final String baseUrl;
+    private final String token;
 
-    private static final Logger log = LoggerFactory.getLogger(AgentGateway.class);
-
-    private final OkHttpClient httpClient;
-    private final ObjectMapper objectMapper;
-    private final String agentBaseUrl;
-
-    public AgentGateway(
-            ObjectMapper objectMapper,
-            @Value("${agent.base-url:http://localhost:5000}") String agentBaseUrl,
-            @Value("${agent.connect-timeout:30}") int connectTimeout,
-            @Value("${agent.read-timeout:180}") int readTimeout) {
-
-        this.objectMapper = objectMapper;
-        // 移除尾部斜杠，避免 URL 拼接时出现 "//"
-        this.agentBaseUrl = agentBaseUrl.endsWith("/")
-                ? agentBaseUrl.substring(0, agentBaseUrl.length() - 1)
-                : agentBaseUrl;
-
-        this.httpClient = new OkHttpClient.Builder()
-                .connectTimeout(connectTimeout, TimeUnit.SECONDS)
-                .readTimeout(readTimeout, TimeUnit.SECONDS)
-                .build();
+    public AgentGateway(ObjectMapper mapper,
+                        @Value("${agent.service-url:http://127.0.0.1:5000}") String baseUrl,
+                        @Value("${agent.connect-timeout:10}") int connectTimeout,
+                        @Value("${agent.read-timeout:180}") int readTimeout,
+                        @Value("${agent.internal-token}") String token) {
+        if (token == null || token.isBlank()) throw new IllegalArgumentException("AGENT_INTERNAL_TOKEN 必须配置");
+        this.mapper = mapper.copy().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+        this.baseUrl = baseUrl.replaceAll("/+$", "");
+        this.token = token;
+        this.client = new OkHttpClient.Builder().connectTimeout(connectTimeout, TimeUnit.SECONDS)
+                .readTimeout(readTimeout, TimeUnit.SECONDS).callTimeout(180, TimeUnit.SECONDS).build();
     }
 
-    /**
-     * 调用 Agent 旅游规划
-     * POST /agent/plan
-     */
-    public JsonNode plan(String city, Double budget, Integer days, String sessionId) throws IOException {
-        Map<String, Object> body = new HashMap<>();
-        body.put("city", city);
-        body.put("budget", budget);
-        body.put("days", days);
-        if (sessionId != null) {
-            body.put("session_id", sessionId);
-        }
-
-        String json = objectMapper.writeValueAsString(body);
-        Request request = new Request.Builder()
-                .url(agentBaseUrl + "/agent/plan")
-                .post(RequestBody.create(json, MediaType.parse("application/json")))
-                .build();
-
-        log.debug("Agent 规划请求: {}", json);
-
-        try (Response response = httpClient.newCall(request).execute()) {
-            String responseBody = response.body() != null ? response.body().string() : "{}";
-            if (!response.isSuccessful()) {
-                log.error("Agent 规划失败: HTTP {} - {}", response.code(), responseBody);
-                throw new IOException("Agent 规划失败: " + responseBody);
-            }
-            return objectMapper.readTree(responseBody);
-        }
+    private Call request(String path, Map<String, Object> body, OperationContext operation) throws IOException {
+        operation.checkActive();
+        Request request = new Request.Builder().url(baseUrl + path)
+                .header("X-Agent-Token", token).header("Accept", "text/event-stream, application/json")
+                .post(RequestBody.create(mapper.writeValueAsString(body), MediaType.get("application/json"))).build();
+        Call call = client.newCall(request);
+        operation.attach(call);
+        return call;
     }
 
-    /**
-     * 调用 Agent 对话（流式 SSE）
-     * POST /agent/chat
-     */
-    public void chat(String message, String sessionId, Consumer<String> chunkConsumer) throws IOException {
-        Map<String, Object> body = new HashMap<>();
-        body.put("message", message);
-        if (sessionId != null) {
-            body.put("session_id", sessionId);
-        }
+    private Map<String, Object> planBody(String city, BigDecimal budget, Integer days, String sessionId) {
+        return Map.of("city", city, "budget", budget, "days", days,
+                "session_id", sessionId == null ? UUID.randomUUID().toString() : sessionId);
+    }
 
-        String json = objectMapper.writeValueAsString(body);
-        Request request = new Request.Builder()
-                .url(agentBaseUrl + "/agent/chat")
-                .post(RequestBody.create(json, MediaType.parse("application/json")))
-                .header("Accept", "text/event-stream")
-                .build();
+    public void chat(String message, String sessionId, List<Map<String, String>> history,
+                     Consumer<String> chunks, OperationContext operation) throws IOException {
+        var body = new HashMap<String, Object>();
+        body.put("message", message); body.put("session_id", sessionId); body.put("history", history);
+        StringBuilder answer = new StringBuilder();
+        try (Response response = request("/agent/chat", body, operation).execute()) {
+            consume(response, operation, node -> {
+                String type = node.path("type").asText();
+                if ("chunk".equals(type)) {
+                    String text = node.path("content").asText("");
+                    if (answer.length() + text.length() > 20_000)
+                        throw new AgentException("UPSTREAM_PROTOCOL", "AI 回复过长");
+                    answer.append(text); chunks.accept(text);
+                    return false;
+                }
+                if ("done".equals(type)) {
+                    if (answer.toString().isBlank()) throw new AgentException("EMPTY_RESPONSE", "AI 返回了空回答");
+                    return true;
+                }
+                throw new AgentException("UPSTREAM_PROTOCOL", "AI 服务返回了无效事件");
+            });
+        } catch (UncheckedIOException e) { throw e.getCause(); }
+    }
 
-        log.debug("Agent 对话请求: {}", json);
+    public void planStream(String city, BigDecimal budget, Integer days, String sessionId,
+                           Consumer<String> progress, Consumer<JsonNode> result,
+                           OperationContext operation) throws IOException {
+        try (Response response = request("/agent/plan/stream", planBody(city, budget, days, sessionId), operation).execute()) {
+            consume(response, operation, node -> {
+                switch (node.path("type").asText()) {
+                    case "progress": progress.accept(node.path("message").asText("")); return false;
+                    case "result":
+                        JsonNode data = node.path("data");
+                        if (!data.path("success").asBoolean(false))
+                            throw new AgentException("INVALID_PLAN", data.path("error").asText("行程校验失败"));
+                        result.accept(data); return true;
+                    default: throw new AgentException("UPSTREAM_PROTOCOL", "AI 服务返回了无效事件");
+                }
+            });
+        } catch (UncheckedIOException e) { throw e.getCause(); }
+    }
 
-        try (Response response = httpClient.newCall(request).execute()) {
-            if (!response.isSuccessful()) {
-                String errorBody = response.body() != null ? response.body().string() : "";
-                throw new IOException("Agent 对话失败: HTTP " + response.code() + " - " + errorBody);
-            }
+    @FunctionalInterface private interface EventHandler { boolean accept(JsonNode event) throws IOException; }
 
-            ResponseBody responseBody = response.body();
-            if (responseBody == null) return;
-
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(responseBody.byteStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.startsWith("data: ")) {
-                        String data = line.substring(6).trim();
-                        try {
-                            JsonNode node = objectMapper.readTree(data);
-                            String type = node.path("type").asText();
-                            if ("chunk".equals(type)) {
-                                chunkConsumer.accept(node.path("content").asText());
-                            }
-                            // done 和 error 由上层处理
-                        } catch (Exception e) {
-                            log.debug("解析 SSE 数据失败: {}", e.getMessage());
-                        }
+    private void consume(Response response, OperationContext operation, EventHandler handler) throws IOException {
+        checkResponse(response);
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                Objects.requireNonNull(response.body()).byteStream(), StandardCharsets.UTF_8))) {
+            StringBuilder event = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                operation.checkActive();
+                if (line.isEmpty()) {
+                    if (event.length() == 0) continue;
+                    JsonNode node;
+                    try { node = mapper.readTree(event.toString()); }
+                    catch (IOException e) { throw new AgentException("UPSTREAM_PROTOCOL", "AI 服务返回了无效数据"); }
+                    event.setLength(0);
+                    if (node == null || !node.isObject()) throw new AgentException("UPSTREAM_PROTOCOL", "AI 服务返回了无效数据");
+                    if ("error".equals(node.path("type").asText())) {
+                        String code = node.path("code").asText("UPSTREAM_ERROR");
+                        if (!code.matches("[A-Za-z_][A-Za-z0-9_]{1,39}")) code = "UPSTREAM_ERROR";
+                        throw new AgentException(code, node.path("error").asText(node.path("message").asText("AI 服务暂时不可用")));
                     }
+                    if (handler.accept(node)) return;
+                } else if (line.startsWith("data:")) {
+                    if (event.length() > 1_000_000) throw new AgentException("UPSTREAM_PROTOCOL", "AI 数据帧过长");
+                    if (event.length() > 0) event.append('\n');
+                    String value = line.substring(5);
+                    event.append(value.startsWith(" ") ? value.substring(1) : value);
                 }
             }
         }
+        throw new AgentException("UPSTREAM_EOF", "AI 连接中断，请重试");
     }
 
-    /**
-     * 调用 Agent 流式规划（SSE 进度推送）
-     * POST /agent/plan/stream
-     *
-     * @param progressConsumer 进度消息回调
-     * @param resultConsumer   最终结果回调（JsonNode）
-     */
-    public void planStream(String city, Double budget, Integer days, String sessionId,
-                           Consumer<String> progressConsumer,
-                           Consumer<JsonNode> resultConsumer) throws IOException {
-        Map<String, Object> body = new HashMap<>();
-        body.put("city", city);
-        body.put("budget", budget);
-        body.put("days", days);
-        if (sessionId != null) {
-            body.put("session_id", sessionId);
-        }
-
-        String json = objectMapper.writeValueAsString(body);
-        Request request = new Request.Builder()
-                .url(agentBaseUrl + "/agent/plan/stream")
-                .post(RequestBody.create(json, MediaType.parse("application/json")))
-                .header("Accept", "text/event-stream")
-                .build();
-
-        log.debug("Agent 流式规划请求: {}", json);
-
-        try (Response response = httpClient.newCall(request).execute()) {
-            if (!response.isSuccessful()) {
-                String errorBody = response.body() != null ? response.body().string() : "";
-                throw new IOException("Agent 流式规划失败: HTTP " + response.code() + " - " + errorBody);
-            }
-
-            ResponseBody responseBody = response.body();
-            if (responseBody == null) return;
-
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(responseBody.byteStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    String dataStr = null;
-                    if (line.startsWith("data: ")) {
-                        dataStr = line.substring(6).trim();
-                    } else if (line.startsWith("data:")) {
-                        dataStr = line.substring(5).trim();
-                    }
-                    if (dataStr == null || dataStr.isEmpty()) continue;
-
-                    try {
-                        JsonNode node = objectMapper.readTree(dataStr);
-                        String type = node.path("type").asText();
-                        if ("progress".equals(type)) {
-                            String message = node.path("message").asText();
-                            if (!message.isEmpty()) {
-                                progressConsumer.accept(message);
-                            }
-                        } else if ("result".equals(type)) {
-                            JsonNode data = node.path("data");
-                            resultConsumer.accept(data);
-                        } else if ("error".equals(type)) {
-                            throw new IOException(node.path("message").asText("Agent 规划失败"));
-                        }
-                    } catch (IOException e) {
-                        throw e;
-                    } catch (Exception e) {
-                        log.debug("解析 SSE 数据失败: {}", e.getMessage());
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * 健康检查
-     */
-    public boolean healthCheck() {
-        try {
-            Request request = new Request.Builder()
-                    .url(agentBaseUrl + "/health")
-                    .get()
-                    .build();
-
-            try (Response response = httpClient.newCall(request).execute()) {
-                return response.isSuccessful();
-            }
-        } catch (Exception e) {
-            log.warn("Agent 服务不可用: {}", e.getMessage());
-            return false;
-        }
+    private void checkResponse(Response response) throws IOException {
+        if (!response.isSuccessful()) throw new AgentException("UPSTREAM_HTTP", "AI 服务请求失败（HTTP " + response.code() + "）");
+        if (response.body() == null) throw new AgentException("EMPTY_RESPONSE", "AI 服务未返回数据");
     }
 }

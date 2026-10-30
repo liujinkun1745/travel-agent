@@ -1,6 +1,8 @@
 # 🧳 智能旅游助手
 
-AI 驱动的全栈旅游规划平台 — 个性化行程推荐 + 实时流式对话 + RAG 知识增强 + 用户系统。
+AI 驱动的旅游规划演示项目 — 行程生成、流式咨询、用户历史与收藏。
+
+> 当前启动与验证方式见 [运行说明](docs/RUNNING.md)，能力边界与验证结果见 [验证记录](docs/VERIFICATION.md)。Python 无状态，聊天历史统一来自 Java/H2；向量 RAG 需显式启用，默认使用本地参考资料降级，不提供实时票价或联网搜索。
 
 ![Vue](https://img.shields.io/badge/Vue-3.4-42b883?logo=vue.js)
 ![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.2-6db33f?logo=spring)
@@ -51,15 +53,15 @@ AI 驱动的全栈旅游规划平台 — 个性化行程推荐 + 实时流式对
 - **实时流式** — SSE 打字机效果 + Markdown 渲染
 - **多轮记忆** — 会话上下文保持，支持追问
 - **快捷提问** — 预设问题列表 + 分页轮换
-- **RAG 增强** — ChromaDB 本地知识库检索，回答更精准
+- **可选 RAG** — 使用本地模型与 ChromaDB 索引；健康检查显示可用性，未配置时明确降级
 - **对话历史** — 会话列表、消息回放、历史删除
 - **收藏回答** — 一键收藏 AI 回复，永久保存
 
 ### 👤 用户系统
 - **JWT 认证** — 注册 / 登录，7 天有效期
 - **路由守卫** — 未登录自动跳转登录页
-- **个人信息** — 头像上传、昵称修改
-- **数据隔离** — 对话历史 + 收藏按用户隔离
+- **个人信息** — 展示登录用户身份；头像上传、昵称修改暂未实现
+- **数据隔离** — 对话历史、模型上下文和收藏按登录用户隔离；退出时清理浏览器临时状态
 
 ### 🎨 设计
 - **移动端优先** — Vant UI 4.x 组件库
@@ -80,7 +82,7 @@ Java Spring Boot 3.2 (:8081)   ← 认证网关 + 数据持久化
        │
        ▼
 Python FastAPI Agent (:5000)   ← AI 大脑
-  Tool Calling Loop + RAG (ChromaDB) + Session Memory
+  Request-local Tool Calling + optional RAG (ChromaDB)
        │ OpenAI API
        ▼
   DeepSeek LLM
@@ -90,58 +92,32 @@ Python FastAPI Agent (:5000)   ← AI 大脑
 |------|------|------|
 | 前端 | Vue 3 + Vant 4 + Pinia + Axios | 移动端 UI、SSE 消费、路由守卫 |
 | 网关 | Spring Boot 3.2 + JPA + H2 | REST API、JWT 认证、SSE 透传、数据持久化 |
-| Agent | FastAPI + ChromaDB + sentence-transformers | AI 推理、Tool Calling、RAG 检索、会话记忆 |
+| Agent | FastAPI + ChromaDB + sentence-transformers | AI 推理、Tool Calling、可选 RAG、请求级上下文 |
 
 ### 数据存储
 
 | 数据 | 位置 | 说明 |
 |------|------|------|
 | 用户 / 对话 / 收藏 | H2 `data/traveldb.mv.db` | JPA 自动建表，对话 >3 天自动清理 |
-| RAG 知识库 | ChromaDB `travel-agent-py/rag/chroma_db/` | 景点 11 条，美食/交通/贴士待扩展 |
+| RAG 知识库 | ChromaDB `travel-agent-py/rag/chroma_db/` | 需本地模型与索引显式启用；内容为参考资料，不保证实时 |
 | 登录 Token | 浏览器 localStorage | JWT 7 天有效 |
 
 ---
 
 ## 🚀 快速开始
 
-### 环境要求
+### 环境与启动
 
-| 依赖 | 版本 |
-|------|------|
-| Node.js | ≥ 18 |
-| Java | ≥ 17 |
-| Python | ≥ 3.10 |
+已验证环境：Node.js 24、Java 21、Python 3.12.14。使用项目内依赖和缓存，详细命令见 [运行说明](docs/RUNNING.md)。
 
-### 启动步骤
+1. 配置 `JWT_SECRET`、`AGENT_INTERNAL_TOKEN`；Java 与 Python 的内部令牌必须一致。
+2. Python 安装 `requirements.txt` 并运行 `python -B server.py`，默认 `127.0.0.1:5000`。真实模型密钥在 Python 环境配置。
+3. Java 在 `travel-server-java` 运行 `mvnw.cmd package`，再运行 JAR，默认端口 8081。
+4. 前端在 `travel-h5` 运行 `npm ci --cache .cache/npm`、`npm run dev`，默认端口 5174。
 
-> ⚠️ 严格按顺序启动：Python Agent → Java 后端 → Vue 前端
+H2 控制台默认关闭。默认不创建体验账号；只有显式启用 Java `demo` profile 时创建 `demo / demo123`。其他环境请注册账号。页面的“快捷体验”仅填入账号，不自动创建或登录。
 
-```bash
-# 0. 设置 API Key（必需）
-export DEEPSEEK_API_KEY="sk-xxxxxxxx"
-export HF_HUB_OFFLINE=1              # 阻止 sentence-transformers 联网超时
-
-# 1. Python Agent
-cd travel-agent-py
-pip install -r requirements.txt
-python server.py                     # → :5000
-
-# 2. Java 后端
-cd travel-server-java
-./mvnw clean package -DskipTests     # 首次编译
-./mvnw spring-boot:run               # → :8081
-
-# 3. Vue 前端
-cd travel-h5
-npm install                          # 首次安装依赖
-npm run dev                          # → :5174
-```
-
-浏览器打开 **http://localhost:5174**
-
-### 测试账号
-
-启动后 `DataInitializer` 自动创建：**`demo` / `demo123`**
+Java 的 `AGENT_SERVICE_URL` 指向 Python；Python 的 `AGENT_BASE_URL` 指向模型服务，二者含义不同。
 
 ---
 
@@ -154,13 +130,13 @@ npm run dev                          # → :5174
 | POST | `/api/travel/recommend` | JWT | 非流式旅游规划 |
 | POST | `/api/travel/recommend/stream` | JWT | 流式规划（SSE 进度） |
 | POST | `/api/travel/chat` | JWT | 流式对话（SSE） |
-| GET | `/api/chat/sessions` | JWT | 对话历史列表 |
+| GET | `/api/chat/sessions?page=0&size=20` | JWT | 分页会话摘要，返回 content/number/size/totalElements/totalPages/last |
 | GET | `/api/chat/sessions/{id}/messages` | JWT | 会话消息详情 |
 | DELETE | `/api/chat/sessions/{id}` | JWT | 删除会话 |
 | POST | `/api/favorites` | JWT | 添加收藏 |
 | GET | `/api/favorites` | JWT | 收藏列表 |
 | DELETE | `/api/favorites/{id}` | JWT | 删除收藏 |
-| GET | `/health` | — | Python Agent 健康检查 |
+| GET | Python `/health` | — | 模型配置是否存在、RAG 缓存和索引状态；不执行付费探测 |
 
 ---
 
@@ -190,7 +166,7 @@ npm run dev                          # → :5174
 ├── travel-agent-py/              # Python AI Agent
 │   ├── agents/                   # TravelAgent（规划）+ ChatAgent（对话）
 │   ├── tools/                    # 5 工具 + 内置景点知识库
-│   ├── memory/                   # 多租户会话管理（LRU 淘汰）
+│   ├── memory/                   # 历史数据类型（无全局会话单例）
 │   ├── rag/                      # ChromaDB 向量存储 + Embedder
 │   └── server.py                 # FastAPI 入口
 │
@@ -209,7 +185,7 @@ npm run dev                          # → :5174
   ├─ ② search_spot("天安门", "北京")  → 景点详情、游览时长
   ├─ ③ check_ticket("故宫")            → 门票价格、预约信息
   ├─ ④ calc_budget(3000, 3, "北京")   → 住宿/餐饮/交通分配
-  └─ ⑤ travel_plan_done               → 强制输出结构化 JSON
+  └─ ⑤ travel_plan_done               → 标记完成，最终 JSON 必须通过结构校验
   │
   ▼
 校验提取 → 渲染行程卡片 + 预算明细 + 温馨提示

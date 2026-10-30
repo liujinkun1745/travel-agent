@@ -53,62 +53,49 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, onUnmounted } from 'vue'
+import { useRouter, onBeforeRouteLeave } from 'vue-router'
 import { showToast } from 'vant'
-import { useAuthStore } from '../stores/auth'
+import { useAuthStore } from '../stores/auth.js'
+import { createRequestScope, isCancellation } from '../utils/authSession.js'
+import { requestJson } from '../utils/request.js'
 
 const router = useRouter()
 const authStore = useAuthStore()
-
 const username = ref('')
 const password = ref('')
 const loading = ref(false)
+const loginScope = createRequestScope()
+onBeforeRouteLeave(() => loginScope.cancel())
+onUnmounted(() => loginScope.dispose())
 
 async function doLogin(u, p) {
+  if (loading.value) return
+  const operation = loginScope.start()
   loading.value = true
   try {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: u, password: p })
+    const result = await requestJson('/auth/login', {
+      method: 'POST', auth: false, body: JSON.stringify({ username: u, password: p }), signal: operation.signal
     })
-    const data = await res.json()
-    if (data.code === 200) {
-      authStore.setAuth(data.data.token, {
-        userId: data.data.userId,
-        username: data.data.username,
-        nickname: data.data.nickname,
-        avatar: data.data.avatar
-      })
-      showToast('登录成功')
-      router.push('/')
-    } else {
-      showToast(data.message || '登录失败')
-    }
-  } catch (e) {
-    showToast('网络错误')
-  } finally {
+    if (!operation.isCurrent()) return
+    const data = result.data
+    if (!data?.token) throw new Error('登录响应缺少凭据')
     loading.value = false
+    authStore.setAuth(data.token, { userId: data.userId, username: data.username, nickname: data.nickname, avatar: data.avatar })
+    showToast('登录成功')
+    router.push('/')
+  } catch (error) {
+    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '登录失败')
+  } finally {
+    if (operation.isCurrent()) loading.value = false
   }
 }
-
 function handleLogin() {
-  if (!username.value || !password.value) {
-    showToast('请填写用户名和密码')
-    return
-  }
+  if (!username.value || !password.value) { showToast('请填写用户名和密码'); return }
   doLogin(username.value, password.value)
 }
-
-function quickLogin(u, p) {
-  username.value = u
-  password.value = p
-}
-
-function onEnter(e) {
-  if (e.key === 'Enter') handleLogin()
-}
+function quickLogin(u, p) { username.value = u; password.value = p }
+function onEnter(event) { if (event.key === 'Enter') handleLogin() }
 </script>
 
 <style scoped>

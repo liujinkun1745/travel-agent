@@ -98,5 +98,5 @@ class MemoryManager:
         return hashlib.md5(raw.encode()).hexdigest()[:12]
 
 
-# 全局单例
-memory_manager = MemoryManager()
+# Legacy request-local utility only. The HTTP service does not import this module
+# and deliberately creates no process-global memory manager; Java owns history.

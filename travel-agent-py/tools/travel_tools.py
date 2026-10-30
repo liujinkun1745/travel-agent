@@ -3,7 +3,9 @@
 每个工具包含: name, description, parameters_schema, execute 函数
 """
 import json
+from decimal import Decimal, ROUND_DOWN
 from typing import Any, Dict
+from agents.json_codec import dumps
 
 # ==============================================
 # 景点知识库（RAG 提供，这里做 fallback）
@@ -118,16 +120,17 @@ def execute_search_spot(spot_name: str, city: str = "", rag_store=None) -> str:
     for key, info in _SPOT_KNOWLEDGE.items():
         if key in spot_name or spot_name in key:
             if not city or city in info.get("city", ""):
-                return json.dumps(info, ensure_ascii=False, indent=2)
+                return json.dumps({**info, 'source': '本地参考资料，出行前请通过官方渠道核实', 'realtime': False}, ensure_ascii=False, indent=2)
 
     # 未找到时返回通用模板
     return json.dumps({
         "name": spot_name,
+        "source": "无匹配的本地参考资料", "realtime": False,
         "city": city or "未知",
         "ticket": "请查看官方渠道",
         "duration": "1-3小时",
         "transportation": f"建议查询{spot_name}的具体交通方式",
-        "description": f"{spot_name}是{city}的热门景点",
+        "description": "本地资料未收录，请通过官方渠道核实景点信息",
         "tips": "建议提前预约门票，避开节假日高峰"
     }, ensure_ascii=False, indent=2)
 
@@ -139,7 +142,7 @@ CHECK_TICKET_TOOL = {
     "type": "function",
     "function": {
         "name": "check_ticket",
-        "description": "查询景点最新门票价格、是否需要预约、购买方式",
+        "description": "查询本地参考门票资料；不是实时价格或预约状态，须官方核实",
         "parameters": {
             "type": "object",
             "properties": {
@@ -158,6 +161,7 @@ def execute_check_ticket(spot_name: str) -> str:
     for key, info in _SPOT_KNOWLEDGE.items():
         if key in spot_name or spot_name in key:
             return json.dumps({
+                "source": "本地参考资料，出行前请通过官方渠道核实", "realtime": False,
                 "spot": info["name"],
                 "ticket": info["ticket"],
                 "booking": info["tips"],
@@ -165,6 +169,7 @@ def execute_check_ticket(spot_name: str) -> str:
             }, ensure_ascii=False, indent=2)
 
     return json.dumps({
+        "source": "本地参考资料", "realtime": False,
         "spot": spot_name,
         "ticket": "建议查询官方渠道获取最新价格",
         "booking": "建议提前确认是否需要预约",
@@ -202,28 +207,25 @@ CALC_BUDGET_TOOL = {
 }
 
 def execute_calc_budget(total_budget: float, days: int, city: str = "") -> str:
-    """预算核算"""
-    # 一线城市住宿费用偏高
-    tier1_cities = ["北京", "上海", "广州", "深圳", "杭州"]
-    hotel_per_night = 300 if city in tier1_cities else 200
-
-    accommodation = hotel_per_night * days
+    """本地估算；以分核算，住宿为 days-1 晚。"""
+    total_budget = Decimal(str(total_budget))
+    if not total_budget.is_finite() or total_budget < 0 or total_budget != total_budget.quantize(Decimal('.01')):
+        raise ValueError('预算必须为非负、最多两位小数的金额')
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
+        raise ValueError('天数必须为 1 到 30 的整数')
+    hotel_per_night = 300 if city in ['北京', '上海', '广州', '深圳', '杭州'] else 200
+    accommodation = Decimal(hotel_per_night * max(days - 1, 0))
     remaining = total_budget - accommodation
-
-    food = int(remaining * 0.35)
-    transport = int(remaining * 0.20)
-    tickets = int(remaining * 0.25)
-    other = int(remaining * 0.20)
-
-    # 调整使总和匹配
-    total_computed = accommodation + food + transport + tickets + other
-    diff = int(total_budget) - total_computed
-    other += diff
-
-    return json.dumps({
+    if remaining < 0:
+        raise ValueError('预算不足以支付估算住宿费用')
+    food, transport, tickets = [(remaining * ratio).quantize(Decimal('.01'), rounding=ROUND_DOWN)
+                                 for ratio in [Decimal('.35'), Decimal('.20'), Decimal('.25')]]
+    other = remaining - food - transport - tickets
+    return dumps({
         "city": city,
         "days": days,
-        "total_budget": int(total_budget),
+        "total_budget": total_budget,
+        "estimated": True,
         "breakdown": {
             "accommodation": accommodation,
             "food": food,
@@ -232,8 +234,8 @@ def execute_calc_budget(total_budget: float, days: int, city: str = "") -> str:
             "other": other
         },
         "per_night_hotel": hotel_per_night,
-        "note": "一线城市住宿费已按较高标准核算" if city in tier1_cities else "住宿按经济型酒店标准"
-    }, ensure_ascii=False, indent=2)
+        "note": "本地估算，非实时报价；住宿按旅行天数减一晚计算"
+    })
 
 
 # ==============================================
@@ -243,7 +245,7 @@ SEARCH_WEB_TOOL = {
     "type": "function",
     "function": {
         "name": "search_web",
-        "description": "搜索最新旅游攻略、实时信息（天气、活动、交通状况等）",
+        "description": "查询本地参考攻略，不联网，不提供实时天气、价格或交通状态",
         "parameters": {
             "type": "object",
             "properties": {
@@ -276,10 +278,11 @@ def execute_search_web(query: str) -> str:
     for key, value in tips_db.items():
         # 双向匹配：关键词包含在 query 中，或 query 包含在关键词中
         if key in query or query in key:
-            return json.dumps({"query": query, "result": value}, ensure_ascii=False)
+            return json.dumps({"query": query, "result": value, "source": "本地参考资料", "realtime": False}, ensure_ascii=False)
 
     return json.dumps({
         "query": query,
+        "source": "本地参考资料", "realtime": False,
         "result": f"关于「{query}」的建议：建议出行前通过携程/马蜂窝/小红书等平台获取最新攻略信息。"
     }, ensure_ascii=False, indent=2)
 
