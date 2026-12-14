@@ -1,6 +1,7 @@
 """Internal stateless Agent service. Java owns authentication and durable history."""
 import asyncio
 import hmac
+import logging
 import os
 import time
 import anyio
@@ -9,13 +10,19 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from agents.base_agent import AgentError, RequestControl
 from agents.chat_agent import chat_agent
 from agents.travel_agent import Money, travel_agent
 from agents.json_codec import dumps
 from rag.chroma_store import rag_store
+from tools.route_planner import review_route
+from tools.amap_routes import segment
+from tools.budget import BudgetOptions, BudgetRequest, estimate_budget
+
+# Map requests contain search coordinates and may include a server API key.
+logging.getLogger('httpx').setLevel(logging.WARNING)
 
 app = FastAPI(title='旅游 Agent 内部服务', version='2.0.0')
 
@@ -47,11 +54,42 @@ class RequestBase(BaseModel):
     history: list[HistoryMessage] = Field(default_factory=list, max_length=20)
 
 
+RouteMode = Literal['driving', 'walking', 'transit', 'auto']
+Place = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class RouteRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    city: Place
+    stops: list[Place] = Field(min_length=2, max_length=3)
+    mode: RouteMode
+    base: Place | None = None
+    locked: list[Annotated[int, Field(strict=True, ge=0, le=2)]] = Field(default_factory=list, max_length=3)
+
+    @field_validator('locked')
+    @classmethod
+    def unique_locks(cls, values):
+        if len(set(values)) != len(values):
+            raise ValueError('固定时段不能重复')
+        return values
+
+    @model_validator(mode='after')
+    def route_shape(self):
+        if self.mode == 'auto':
+            if len(self.stops) != 2 or self.stops[0] == self.stops[1] or self.base or self.locked:
+                raise ValueError('单段推荐需要不同的起点和终点')
+        elif len(self.stops) != 3:
+            raise ValueError('每日路线需要三个地点')
+        return self
+
+
 class PlanRequest(RequestBase):
-    city: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-    budget: Money = Field(gt=0)
+    city: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    budget: Money = Field(ge=100, le=1_000_000)
+    budget_options: BudgetOptions = Field(default_factory=BudgetOptions)
     days: Annotated[int, Field(strict=True, ge=1, le=30)]
     user_preferences: str | None = Field(default=None, max_length=2000)
+    route_mode: RouteMode | None = None
 
 
 class ChatRequest(RequestBase):
@@ -85,7 +123,21 @@ async def health():
 def plan_arguments(request, request_id, control):
     return dict(session_id=request_id, city=request.city, budget=request.budget, days=request.days,
                 history=[m.model_dump() for m in request.history], user_preferences=request.user_preferences,
-                control=control)
+                route_mode=request.route_mode, budget_options=request.budget_options, control=control)
+
+
+@app.post('/agent/budget')
+async def budget(request: BudgetRequest):
+    return json_response(estimate_budget(request))
+
+
+@app.post('/agent/routes')
+async def routes(request: RouteRequest):
+    if request.mode == 'auto':
+        if os.getenv('TRAVEL_MAP_PROVIDER', '').lower() == 'off':
+            raise HTTPException(status_code=503, detail='地图服务未启用')
+        return await segment(request.city, *request.stops)
+    return await review_route(**request.model_dump())
 
 
 @app.post('/agent/plan')

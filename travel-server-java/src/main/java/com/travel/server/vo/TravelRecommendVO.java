@@ -1,5 +1,7 @@
 package com.travel.server.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.math.BigDecimal;
 
@@ -10,8 +12,17 @@ public class TravelRecommendVO {
 
     private Boolean success;
     private String city;
+    private String preferences;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String routeMode;
     private Integer days;
     private BigDecimal totalBudget;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal budgetLimit;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private JsonNode budgetOptions;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private JsonNode budgetEstimate;
     private List<DailyItinerary> dailyItinerary;
     private BudgetBreakdown budgetBreakdown;
     private List<String> tips;
@@ -24,10 +35,20 @@ public class TravelRecommendVO {
     public void setSuccess(Boolean success) { this.success = success; }
     public String getCity() { return city; }
     public void setCity(String city) { this.city = city; }
+    public String getPreferences() { return preferences; }
+    public void setPreferences(String preferences) { this.preferences = preferences; }
+    public String getRouteMode() { return routeMode; }
+    public void setRouteMode(String routeMode) { this.routeMode = routeMode; }
     public Integer getDays() { return days; }
     public void setDays(Integer days) { this.days = days; }
     public BigDecimal getTotalBudget() { return totalBudget; }
     public void setTotalBudget(BigDecimal totalBudget) { this.totalBudget = totalBudget; }
+    public BigDecimal getBudgetLimit() { return budgetLimit; }
+    public void setBudgetLimit(BigDecimal budgetLimit) { this.budgetLimit = budgetLimit; }
+    public JsonNode getBudgetOptions() { return budgetOptions; }
+    public void setBudgetOptions(JsonNode budgetOptions) { this.budgetOptions = budgetOptions; }
+    public JsonNode getBudgetEstimate() { return budgetEstimate; }
+    public void setBudgetEstimate(JsonNode budgetEstimate) { this.budgetEstimate = budgetEstimate; }
     public List<DailyItinerary> getDailyItinerary() { return dailyItinerary; }
     public void setDailyItinerary(List<DailyItinerary> dailyItinerary) { this.dailyItinerary = dailyItinerary; }
     public BudgetBreakdown getBudgetBreakdown() { return budgetBreakdown; }
@@ -52,6 +73,8 @@ public class TravelRecommendVO {
         private TimeSlot morning;
         private TimeSlot afternoon;
         private TimeSlot evening;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private JsonNode route;
 
         public Integer getDay() { return day; }
         public void setDay(Integer day) { this.day = day; }
@@ -63,6 +86,8 @@ public class TravelRecommendVO {
         public void setAfternoon(TimeSlot afternoon) { this.afternoon = afternoon; }
         public TimeSlot getEvening() { return evening; }
         public void setEvening(TimeSlot evening) { this.evening = evening; }
+        public JsonNode getRoute() { return route; }
+        public void setRoute(JsonNode route) { this.route = route; }
     }
 
     /**

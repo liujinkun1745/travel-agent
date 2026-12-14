@@ -15,9 +15,9 @@ export const useChatStore = defineStore('chat', () => {
   const historyLast = ref(true)
   let messageSequence = 0
 
-  function addMessage(role, content) {
+  function addMessage(role, content, timestamp = Date.now()) {
     const id = Date.now() + '_' + messageSequence++
-    messages.value.push({ id, role, content, timestamp: Date.now() })
+    messages.value.push({ id, role, content, timestamp })
     return id
   }
   function updateMessage(id, update) {

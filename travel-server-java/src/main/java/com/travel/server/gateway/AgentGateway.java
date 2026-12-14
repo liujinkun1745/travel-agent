@@ -3,11 +3,13 @@ package com.travel.server.gateway;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.travel.server.dto.BudgetRequest;
+import com.travel.server.dto.RouteRequest;
+import com.travel.server.dto.TravelRequestDTO;
 import okhttp3.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import java.io.*;
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -33,7 +35,7 @@ public class AgentGateway {
                 .readTimeout(readTimeout, TimeUnit.SECONDS).callTimeout(180, TimeUnit.SECONDS).build();
     }
 
-    private Call request(String path, Map<String, Object> body, OperationContext operation) throws IOException {
+    private Call request(String path, Object body, OperationContext operation) throws IOException {
         operation.checkActive();
         Request request = new Request.Builder().url(baseUrl + path)
                 .header("X-Agent-Token", token).header("Accept", "text/event-stream, application/json")
@@ -43,9 +45,45 @@ public class AgentGateway {
         return call;
     }
 
-    private Map<String, Object> planBody(String city, BigDecimal budget, Integer days, String sessionId) {
-        return Map.of("city", city, "budget", budget, "days", days,
-                "session_id", sessionId == null ? UUID.randomUUID().toString() : sessionId);
+    private Map<String, Object> planBody(TravelRequestDTO plan) {
+        var body = new HashMap<String, Object>();
+        body.put("city", plan.getCity());
+        body.put("budget", plan.getBudget());
+        body.put("days", plan.getDays());
+        body.put("session_id", UUID.randomUUID().toString());
+        if (plan.getPreferences() != null && !plan.getPreferences().isBlank()) {
+            body.put("user_preferences", plan.getPreferences());
+        }
+        if (plan.getRouteMode() != null) body.put("route_mode", plan.getRouteMode());
+        if (plan.getBudgetOptions() != null) body.put("budget_options", plan.getBudgetOptions());
+        return body;
+    }
+
+    public JsonNode budget(BudgetRequest input, OperationContext operation) throws IOException {
+        try (Response response = request("/agent/budget", input, operation).execute()) {
+            if (!response.isSuccessful() || response.body() == null)
+                throw new AgentException("BUDGET_UNAVAILABLE", "费用估算暂时不可用，请稍后重试");
+            JsonNode result = mapper.readTree(response.body().byteStream());
+            operation.checkActive();
+            if (result == null || !result.path("totalBudget").isNumber() || !result.path("budgetBreakdown").isObject()
+                    || !result.path("budgetEstimate").isObject() || !input.budgetOptions().equals(result.path("budgetOptions"))
+                    || !result.path("budgetLimit").isNumber() || input.budget().compareTo(result.path("budgetLimit").decimalValue()) != 0)
+                throw new AgentException("INVALID_BUDGET", "费用估算结果无效，请重试");
+            return result;
+        }
+    }
+
+    public JsonNode routes(RouteRequest input, OperationContext operation) throws IOException {
+        try (Response response = request("/agent/routes", input, operation).execute()) {
+            if (!response.isSuccessful() || response.body() == null)
+                throw new AgentException("ROUTE_UNAVAILABLE", "路线服务暂时不可用，请稍后重试");
+            JsonNode route = mapper.readTree(response.body().byteStream());
+            operation.checkActive();
+            if (route == null || !input.mode().equals(route.path("mode").textValue())
+                    || !route.path("status").isTextual())
+                throw new AgentException("INVALID_ROUTE", "路线服务返回的数据无效");
+            return route;
+        }
     }
 
     public void chat(String message, String sessionId, List<Map<String, String>> history,
@@ -72,10 +110,10 @@ public class AgentGateway {
         } catch (UncheckedIOException e) { throw e.getCause(); }
     }
 
-    public void planStream(String city, BigDecimal budget, Integer days, String sessionId,
+    public void planStream(TravelRequestDTO plan,
                            Consumer<String> progress, Consumer<JsonNode> result,
                            OperationContext operation) throws IOException {
-        try (Response response = request("/agent/plan/stream", planBody(city, budget, days, sessionId), operation).execute()) {
+        try (Response response = request("/agent/plan/stream", planBody(plan), operation).execute()) {
             consume(response, operation, node -> {
                 switch (node.path("type").asText()) {
                     case "progress": progress.accept(node.path("message").asText("")); return false;

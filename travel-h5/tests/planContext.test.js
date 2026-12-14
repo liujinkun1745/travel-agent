@@ -21,6 +21,15 @@ test('consultation is a readable Chinese request containing itinerary, decimal c
   assert.match(context, /注意事项：\n- 注意防晒/)
   assert.doesNotMatch(context, /dailyItinerary|budgetBreakdown|slotFields|"city"|\{"/)
 })
+test('consultation keeps useful sentences when an old notice also contains boilerplate', () => {
+  const context = buildPlanContext({ city: '广州', days: 4, totalBudget: 3333, tips: null, warnings: [
+    '请以官方公告为准。白云山索道请提前确认末班车时间。',
+    '行程和费用仅供参考，出行前请通过官方渠道核实票价、预约和开放时间。雨天注意台阶防滑。'
+  ] })
+  assert.match(context, /白云山索道请提前确认末班车时间/)
+  assert.match(context, /雨天注意台阶防滑/)
+  assert.doesNotMatch(context, /仅供参考|官方公告|官方渠道/)
+})
 test('long 30-day plan keeps every day and destination within chat input limit', () => {
   assert.equal(typeof buildPlanContext, 'function')
   const dailyItinerary = Array.from({ length: 30 }, (_, i) => ({ day: i + 1,

@@ -150,6 +150,7 @@ onMounted(() => {
   const context = sessionStorage.getItem('chatContext')
   if (context) {
     sessionStorage.removeItem('chatContext')
+    chatStore.startSession()
     sendMessage(context)
   }
 })
@@ -181,7 +182,9 @@ async function loadSession(sessionId) {
   try {
     const result = await requestJson('/chat/sessions/' + encodeURIComponent(sessionId) + '/messages', { signal: operation.signal })
     if (!operation.isCurrent()) return
-    for (const message of result.data || []) chatStore.addMessage(message.role, message.content)
+    for (const message of result.data || []) {
+      chatStore.addMessage(message.role, message.content, Date.parse(message.createdAt))
+    }
     showHistory.value = false
     scrollToBottom()
   } catch (error) {

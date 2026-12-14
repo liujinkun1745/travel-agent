@@ -29,12 +29,57 @@ class ServerTests(unittest.TestCase):
         return [json.loads(line[6:], parse_float=Decimal) for line in response.text.splitlines() if line.startswith('data: ')]
 
     def test_all_agent_routes_require_internal_token(self):
-        for path in ['/agent/chat', '/agent/plan', '/agent/plan/stream', '/agent/stats', '/agent/history/x']:
+        for path in ['/agent/chat', '/agent/plan', '/agent/plan/stream', '/agent/stats', '/agent/history/x', '/agent/routes', '/agent/budget']:
             method = self.client.get if path.endswith('/stats') or '/history/' in path else self.client.post
             for headers in [{}, {'X-Agent-Token': 'wrong'}]:
                 with self.subTest(path=path, headers=headers):
                     self.assertEqual(method(path, headers=headers).status_code, 401)
         self.assertEqual(self.client.get('/health').status_code, 200)
+
+    def test_reprice_leg_only_uses_local_math(self):
+        day = dict(stops=[dict(spot=name, ticket='免费') for name in ['甲', '乙', '丙']],
+                   legs=[dict(mode='transit', cost=2.50), dict(mode='walking', cost=None)])
+        data = dict(city='都江堰', budget=3000, budgetOptions=dict(people=2, rooms=1, tier='comfort'), days=[day])
+        with patch.object(self.server.travel_agent, '_new_client', side_effect=AssertionError), \
+                patch.object(self.server, 'segment', side_effect=AssertionError):
+            def estimate():
+                response = self.client.post('/agent/budget', json=data, headers=self.headers)
+                self.assertEqual(response.status_code, 200)
+                return response.json()
+            before = estimate()
+            self.assertEqual(before['budgetBreakdown']['transportation'], 5)
+            self.assertEqual(before['budgetLimit'], 3000)
+            day['legs'][0] = dict(mode='taxi', cost=19.5)
+            self.assertEqual(estimate()['totalBudget'] - before['totalBudget'], 14.5)
+            day['legs'][0]['cost'] = -1
+            self.assertEqual(self.client.post('/agent/budget', json=data, headers=self.headers).status_code, 422)
+
+    def test_route_review_requires_three_stops_and_passes_optional_constraints(self):
+        valid = {'city':'北京', 'stops':['故宫', '景山', '什刹海'], 'base':'北京饭店', 'mode':'driving', 'locked':[1]}
+        with patch.object(self.server, 'review_route', return_value={'status':'partial','mode':'driving'}) as route:
+            for changes in [dict(stops=['故宫']), dict(locked=[0,0]), dict(locked=[3]), dict(mode='fly')]:
+                response = self.client.post('/agent/routes', json={**valid, **changes}, headers=self.headers)
+                self.assertEqual(response.status_code, 422)
+            response = self.client.post('/agent/routes', json=valid, headers=self.headers)
+            self.assertEqual(response.json()['status'], 'partial')
+            route.assert_awaited_once_with(**valid)
+
+    def test_auto_route_accepts_one_distinct_pair_and_never_falls_back_to_another_provider(self):
+        valid = dict(city='深圳', stops=['莲花山公园', '深圳博物馆'], mode='auto')
+        with patch.dict(os.environ, {'TRAVEL_MAP_PROVIDER': ''}), \
+                patch.object(self.server, 'segment', return_value={'provider': 'amap'}) as segment, \
+                patch.object(self.server, 'review_route') as day:
+            for change in [dict(mode='walking'), dict(locked=[0]), dict(base='酒店'),
+                           dict(stops=['相同地点', ' 相同地点 ']), dict(stops=['甲','乙','丙'])]:
+                response = self.client.post('/agent/routes', json={**valid, **change}, headers=self.headers)
+                self.assertEqual(response.status_code, 422)
+            response = self.client.post('/agent/routes', json=valid, headers=self.headers)
+            self.assertEqual(response.json()['provider'], 'amap')
+            with patch.dict(os.environ, {'TRAVEL_MAP_PROVIDER':'off'}):
+                response = self.client.post('/agent/routes', json=valid, headers=self.headers)
+                self.assertEqual(response.status_code, 503)
+            segment.assert_awaited_once_with('深圳', '莲花山公园', '深圳博物馆')
+            day.assert_not_awaited()
 
     def test_health_does_not_claim_model_connectivity(self):
         data = self.client.get('/health').json()

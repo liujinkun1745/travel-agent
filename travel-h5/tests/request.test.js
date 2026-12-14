@@ -14,7 +14,10 @@ function setup() {
   }
   globalThis.localStorage = storage()
   globalThis.sessionStorage = storage()
-  globalThis.window = { location: { hash: '' } }
+  globalThis.window = Object.assign(new EventTarget(), {
+    location: { hash: '', reload() {} },
+    history: { replaceState(state, title, url) { window.location.hash = url } }
+  })
   setActivePinia(createPinia())
   const auth = useAuthStore()
   auth.setAuth('account-a', { userId: 1 })
@@ -25,6 +28,39 @@ function setup() {
   sessionStorage.setItem('chatContext', 'private')
   return { auth, chat }
 }
+
+test('switching accounts in another tab blocks stale favorites even before the storage event', async () => {
+  const { chat } = setup()
+  localStorage.setItem('user', JSON.stringify({ userId: 2 }))
+  localStorage.setItem('token', 'account-b')
+  let requests = 0
+  globalThis.fetch = async () => { requests++; return Response.json({ code: 200 }) }
+  await assert.rejects(requestJson('/favorites', {
+    method: 'POST', body: JSON.stringify({ question: '问', answer: chat.messages[0].content })
+  }), { name: 'AbortError' })
+  assert.equal(requests, 0)
+  assert.deepEqual(chat.messages, [])
+  assert.equal(localStorage.getItem('token'), 'account-b')
+})
+
+test('external logout clears private content and cancels active work without another click', async () => {
+  const { auth, chat } = setup()
+  globalThis.fetch = async () => new Response(new ReadableStream({ start() {} }), {
+    headers: { 'content-type': 'text/event-stream' }
+  })
+  const pending = requestStream('/travel/chat', { timeout: 1000 }, { mode: 'chat' })
+  await Promise.resolve()
+  localStorage.removeItem('token')
+  localStorage.removeItem('user')
+  window.dispatchEvent(Object.assign(new Event('storage'), { key: 'token' }))
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(auth.user, null)
+  assert.deepEqual(chat.messages, [])
+  assert.deepEqual(chat.sessions, [])
+  assert.equal(sessionStorage.getItem('travelPlan'), null)
+  assert.equal(sessionStorage.getItem('chatContext'), null)
+  assert.equal(window.location.hash, '#/login')
+})
 
 test('REST 401 and SSE HTTP 401 share logout and private-state cleanup', async () => {
   for (const stream of [false, true]) {

@@ -24,9 +24,9 @@ import { useRoute } from 'vue-router'
 
 const route = useRoute()
 
-// 详情页、登录页、收藏页不显示底部导航
+// 二级页面和登录注册页不显示底部导航
 const showTabbar = computed(() => {
-  const hidden = ['/detail', '/login', '/register', '/favorites']
+  const hidden = ['/detail', '/login', '/register', '/favorites', '/plans']
   return !hidden.includes(route.path)
 })
 

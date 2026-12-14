@@ -8,7 +8,8 @@ async function perform(path, options = {}, streamOptions) {
   const { signal, auth = true, timeout = REQUEST_TIMEOUT, ...init } = options
   const controller = new AbortController()
   const epoch = authGeneration()
-  const token = localStorage.getItem('token') || ''
+  const authStore = useAuthStore()
+  const token = authStore.token
   const abort = () => controller.abort(signal?.reason)
   if (signal?.aborted) abort()
   signal?.addEventListener('abort', abort, { once: true })
@@ -19,14 +20,14 @@ async function perform(path, options = {}, streamOptions) {
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   const checkCurrent = () => {
     if (controller.signal.aborted) throw controller.signal.reason || new DOMException('请求已取消', 'AbortError')
-    if (epoch !== authGeneration() || token !== (localStorage.getItem('token') || '')) throw new DOMException('身份已变更', 'AbortError')
+    if (epoch !== authGeneration() || token !== authStore.token || !authStore.checkSession()) throw new DOMException('身份已变更', 'AbortError')
   }
   try {
     checkCurrent()
     const response = await fetch('/api' + path, { ...init, headers, signal: controller.signal })
     checkCurrent()
     if (response.status === 401 && auth) {
-      useAuthStore().logout()
+      authStore.logout()
       if (globalThis.window) window.location.hash = '#/login'
       throw new DOMException('登录已过期，请重新登录', 'AbortError')
     }
@@ -50,7 +51,7 @@ async function perform(path, options = {}, streamOptions) {
     const result = await response.json()
     checkCurrent()
     if (result.code === 401 && auth) {
-      useAuthStore().logout()
+      authStore.logout()
       if (globalThis.window) window.location.hash = '#/login'
       throw new DOMException('登录已过期，请重新登录', 'AbortError')
     }

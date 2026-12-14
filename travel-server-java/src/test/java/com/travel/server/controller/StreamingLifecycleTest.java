@@ -74,13 +74,29 @@ class StreamingLifecycleTest {
     }
     @Test void nonStreamingBudgetFailureIsReportedAsInfeasibleInput() throws Exception {
         initialize(180000);
-        when(travel.recommend(anyString(),any(),anyInt(),any()))
+        when(travel.recommend(any(),any()))
                 .thenThrow(new AgentException("budget_insufficient","预算不足以支付估算住宿费用"));
         var request=mvc.perform(post("/api/travel/recommend").contentType("application/json")
                 .content("{\"city\":\"北京\",\"budget\":100,\"days\":3}")).andReturn();
         var response=mvc.perform(asyncDispatch(request)).andReturn().getResponse();
         assertEquals(422,response.getStatus());
         assertTrue(response.getContentAsString(java.nio.charset.StandardCharsets.UTF_8).contains("预算不足"));
+    }
+    @Test void routeDeadlineCancelsUpstreamAndReleasesWorker() throws Exception {
+        initialize(250);
+        var cancelled=new CountDownLatch(1);
+        when(travel.routes(any(),any())).thenAnswer(invocation->{
+            OperationContext operation=invocation.getArgument(1);
+            try { release.await(); }
+            catch (InterruptedException e) { if (operation.isCancelled()) cancelled.countDown(); throw e; }
+            return null;
+        });
+        var request=mvc.perform(post("/api/travel/routes").contentType("application/json").content("""
+                {"city":"北京","mode":"walking","stops":["故宫","景山公园","什刹海"]}
+                """)).andReturn();
+        request.getAsyncResult(2000);
+        assertEquals(504,mvc.perform(asyncDispatch(request)).andReturn().getResponse().getStatus());
+        assertTrue(cancelled.await(2,TimeUnit.SECONDS));
     }
     @Test void completionClaimPreventsTimeoutFromWinningDuringAtomicSave() throws Exception {
         initialize(100);

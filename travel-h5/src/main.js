@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { useAuthStore } from './stores/auth.js'
 import App from './App.vue'
 import router from './router'
 import './styles/common.css'
@@ -48,5 +49,7 @@ app.component(Overlay.name, Overlay)
 app.component(Search.name, Search)
 
 app.use(createPinia())
+// Bind this tab to the current account before any view can read cached plans.
+useAuthStore()
 app.use(router)
 app.mount('#app')

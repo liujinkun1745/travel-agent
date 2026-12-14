@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>故宫博物院到南锣鼓巷 · 手机路线预览</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152840;--muted:#556b83;--blue:#145fdc;--rule:#e2e9f0}
+body{margin:0;background:radial-gradient(ellipse at 50% 30%,#f5f9ff,#dfeaf4);color:var(--ink);font:15px/1.4 system-ui,"Microsoft YaHei",sans-serif;min-height:100vh;min-height:100dvh;display:grid;place-items:center}
+button,a{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+button{border:0;background:none;padding:0}
+button:focus-visible,a:focus-visible{outline:3px solid #15adb3;outline-offset:-3px}
+button:active,a:active{filter:brightness(.94)}
+main{isolation:isolate;display:flex;flex-direction:column;width:min(100vw,414px);height:min(100dvh,888px);background:white;overflow:hidden;position:relative}
+@media(min-width:501px){main{height:min(94dvh,878px);box-shadow:0 15px 56px #16315226;border-radius:28px}}
+@media(max-width:500px){main{width:100vw;height:100dvh}}
+header{z-index:2;background:white;padding:calc(14px + env(safe-area-inset-top)) 16px 10px;box-shadow:0 2px 10px #2439510b}
+h1{margin:0 0 12px;font-size:clamp(16px,4.4vw,19px);display:flex;gap:10px;justify-content:center;align-items:center}
+.dot{height:10px;width:10px;border:3px solid #059f78;border-radius:50%;display:inline-block}
+.dot.end{border-color:#ed594c}
+.icon{width:20px;height:20px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+h1 .icon{width:32px;color:#71849b}
+nav{display:flex;background:#f1f5fa;padding:3px;border-radius:13px;gap:3px}
+nav button{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;height:42px;color:#4b6077;font-weight:550;border-radius:10px}
+nav button[aria-pressed=true]{background:#fff;color:var(--blue);box-shadow:0 1px 5px #344c751e}
+.map{flex:1;min-height:128px;position:relative;background:#eef1f6;overflow:hidden}
+.base,.route{position:absolute;inset:0;width:100%;height:100%}
+.demo{position:absolute;bottom:27px;left:12px;display:flex;align-items:center;color:#53697e;background:#ffffffea;border-radius:6px;font-size:11px;padding:4px 7px;box-shadow:0 1px 3px #455e771a}
+.roadtext{font-size:11px;fill:#7d8da2;paint-order:stroke;stroke:#f8fafb;stroke-width:3px;stroke-linejoin:round}
+.park{fill:#41886d;font-size:11px}
+.sheet{position:relative;background:white;border-radius:24px 24px 0 0;margin-top:-19px;box-shadow:0 -4px 18px #25425d11;padding:0 16px;z-index:2}
+#handle{display:block;position:relative;width:100%;padding:21px 2px 10px;touch-action:none;user-select:none}
+#handle:before{content:"";position:absolute;top:9px;left:calc(50% - 20px);width:40px;height:4px;border-radius:4px;background:#d4dfeb}
+.heading{display:flex;justify-content:space-between;align-items:center}
+#title{font-size:17px;font-weight:700}
+#fold{font-size:13px;color:#516882;display:flex;align-items:center;gap:4px}
+#fold svg{width:16px}
+#handle[aria-expanded=false] svg{transform:rotate(180deg)}
+#choices{display:flex;flex-direction:column;gap:7px;max-height:32dvh;overflow:auto;overscroll-behavior:contain}
+#choices[hidden]{display:none}
+.option{width:100%;display:flex;align-items:center;gap:10px;padding:11px 14px;flex-shrink:0;text-align:left;border-radius:14px;border:1px solid var(--rule);min-height:71px}
+.option[aria-pressed=true]{border-color:#4789f3;box-shadow:inset 0 0 0 .5px #4789f3;background:#f1f7ff}
+.time{font-size:13px;white-space:nowrap;min-width:72px;display:flex;align-items:baseline;gap:3px}
+.time strong{font-size:26px;letter-spacing:-1px;line-height:1.2;font-variant-numeric:tabular-nums}
+.option[aria-pressed=true] .time{color:var(--blue)}
+.info{flex:1;border-left:1px solid #dce4ef;padding-left:14px;min-width:0}
+.info b{display:block;font-size:15px}
+.info small{font-size:12px;display:block;color:var(--muted);margin-top:4px;white-space:nowrap}
+.check{border:1.5px solid #cfdae8;border-radius:50%;width:19px;height:19px;display:grid;place-items:center;color:transparent}
+.check svg{width:13px;height:13px;stroke-width:3}
+.option[aria-pressed=true] .check{background:var(--blue);color:white;border-color:var(--blue)}
+footer{padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:white;z-index:2}
+#open{min-height:49px;display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;color:#fff;background:var(--blue);font-weight:650;font-size:16px;border-radius:14px;box-shadow:0 4px 9px #1764dc1f}
+.note{margin:0 0 10px;color:#61768b;text-align:center;font-size:12px}
+.explain{margin:0;padding:12px;background:#f4f8fe;border-radius:12px;font-size:14px;color:#526984}
+@media(max-width:360px){.option{padding:9px;gap:7px}.info{padding-left:8px}.info small{font-size:11px}.time{min-width:61px}.time strong{font-size:22px}.info b{font-size:14px}.sheet,footer{padding-inline:11px}h1{gap:7px}}
+@media(max-height:700px){header{padding-block:8px}h1{margin-bottom:7px}nav button{height:38px}#handle{padding:17px 0 7px}.option{min-height:65px;padding-block:8px}.note{margin-bottom:6px}footer{padding-block:8px}#open{min-height:44px}#choices{max-height:28dvh}}
+@media(max-height:475px){main{overflow:auto;display:block}.map{height:240px}#choices{max-height:none}.route{height:232px}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <symbol id="bus" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="16" rx="4"/><path d="M4 12h16M7 19v2m10-2v2M8 15.5h.1m7.9 0h.1M9 6h6"/></symbol>
+  <symbol id="walk" viewBox="0 0 24 24"><circle cx="14" cy="3.7" r="1.7"/><path d="m5 12 2-4 5-1 4 5h3M12 7l-2 7 5 3 1 5m-6-8-2 5-4 2"/></symbol>
+  <symbol id="car" viewBox="0 0 24 24"><path d="m4 10 2-5h12l2 5m-17 0h18v8H3zM5 18v2m14-2v2M6 14h2m8 0h2"/></symbol>
+  <symbol id="tick" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+</defs>
+</svg>
+<main>
+<header>
+ <h1><span class="dot"></span>故宫博物院<svg class="icon" viewBox="0 0 32 20" aria-hidden="true"><path d="M2 10h28m-6-5 6 5-6 5"/></svg><span class="dot end"></span>南锣鼓巷</h1>
+ <nav aria-label="出行方式">
+  <button data-mode="transit" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#bus"/></svg>公交</button>
+  <button data-mode="walking" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#walk"/></svg>步行</button>
+  <button data-mode="driving" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#car"/></svg>驾车</button>
+ </nav>
+</header>
+<section class="map" aria-label="北京故宫博物院至南锣鼓巷路线示意图">
+<svg class="base" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+ <defs>
+  <pattern id="blocks" width="79" height="58" patternUnits="userSpaceOnUse" patternTransform="rotate(-3)">
+   <rect width="79" height="58" fill="#f0f2f6"/>
+   <path d="M0 1H79M1 0V58M2 19H47V0M46 19H79M23 19V58M23 39H79M60 39V58" stroke="white" stroke-width="2.6" fill="none"/>
+  </pattern>
+ </defs>
+ <rect width="100%" height="100%" fill="url(#blocks)"/>
+</svg>
+<svg class="route" viewBox="0 0 390 345" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<defs>
+ <g id="streets" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M-100 59 51 55Q72 56 92 67L222 61 520 44M-30 121 81 119 121 125 244 115 470 104M-40 184 69 177 165 177 278 168 480 159M-30 245 87 237 185 235 282 225 480 220M151 -180 155 66 166 181M224 -180 222 60 232 116 237 172 244 228 256 510M330 -120 333 110 340 222 344 488M103 126 107 240 112 450M36 174 44 456"/>
+ </g>
+ <g id="stop"><circle r="4.8" fill="white" stroke="#195dce" stroke-width="2.8"/></g>
+ <g id="pin"><path d="M0 0C-3-4-14-14-14-23a14 14 0 0 1 28 0C14-14 3-4 0 0Z" stroke="white" stroke-width="2"/></g>
+</defs>
+<path fill="#cde9d9" d="M-12 134Q24 112 62 121L90 165 95 211 64 223 52 263 11 270-12 245Z"/>
+<path fill="#b4dafa" d="M-15 160Q22 144 42 150T64 180Q70 201 48 216L37 247 20 256-18 253Z"/>
+<path fill="#bddffc" d="M0 0H91Q80 28 59 31L68 50 57 62 43 40 16 49 0 42Z"/>
+<path d="M127 185Q135 180 155 180L218 177 226 224 124 231Z" fill="#c4e6d1"/>
+<path d="m120 247 109-7 7 120-115 6Z" fill="#f9e2ce" stroke="#b8dcf7" stroke-width="5"/>
+<g fill="#eac7aa" transform="rotate(-3 170 280)"><path d="M140 258h11v59h-11zM200 258h11v59h-11zM155 264h40v10h-40zM160 282h30v10h-30zM152 301h45v12h-45zM139 326h72v13h-72z"/></g>
+<path fill="#d0ebd7" d="M337 17h68v24h-68zM275 233l42-3 5 24-45 4zM124 76l19-1 1 26-18 1zM46 280h33v28H46z"/>
+<use href="#streets" stroke="#e2e7ef" stroke-width="10"/>
+<use href="#streets" stroke="white" stroke-width="7"/>
+<path d="M-12 182 65 177 166 177 279 168 421 161M325 -30 331 108 338 220 345 396" fill="none" stroke="#f6d8a5" stroke-width="3"/>
+<g class="roadtext">
+ <text x="247" y="110" transform="rotate(-3 247 110)">地安门东大街</text><text x="302" y="214">美术馆</text>
+ <text x="72" y="87">什刹海</text><text x="290" y="298">东华门</text>
+ <text x="353" y="111" writing-mode="tb">东四北大街</text>
+</g>
+<g class="park"><text x="22" y="191">北海公园</text><text x="150" y="210">景山公园</text></g>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <path id="outline" stroke="white" stroke-width="11"/>
+  <path id="line" stroke="#226be7" stroke-width="6.5"/>
+</g>
+<g id="stops"></g>
+<g transform="translate(177 274)">
+ <use href="#pin" fill="#009f78"/><text y="-18" fill="white" font-size="13" text-anchor="middle" font-weight="700">起</text>
+ <rect x="-50" y="5" width="100" height="29" rx="9" fill="white" stroke="#cfdfdf"/>
+ <text y="25" font-size="14" text-anchor="middle" fill="#142f43" font-weight="650">故宫博物院</text>
+</g>
+<g transform="translate(222 61)">
+ <use href="#pin" fill="#ef5946"/><text y="-18" fill="white" font-size="13" text-anchor="middle" font-weight="700">终</text>
+ <rect x="20" y="-39" width="87" height="29" rx="9" fill="white" stroke="#dfdedd"/>
+ <text x="63.5" y="-19" font-size="14" text-anchor="middle" fill="#142f43" font-weight="650">南锣鼓巷</text>
+</g>
+<g id="badge" transform="translate(245 132)">
+ <rect width="81" height="28" rx="9" fill="#185fd2"/>
+ <text x="40.5" y="19" fill="white" id="duration" font-weight="650" font-size="13" text-anchor="middle">32 分钟</text>
+</g>
+</svg>
+<span class="demo">路线示意 · 非导航</span>
+</section>
+<section class="sheet">
+ <button id="handle" aria-expanded="true" aria-controls="choices">
+  <span class="heading"><span id="title">公交方案</span><span id="fold"><span>收起</span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span></span>
+ </button>
+ <div id="choices"></div>
+</section>
+<footer>
+ <p class="note">截图示例 · 以百度地图实时查询为准</p>
+ <a id="open" target="_blank" rel="noopener noreferrer">在百度地图查路线 <svg class="icon" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+</footer>
+</main>
+<script>
+const routes = [
+  { name:'3路', min:32, km:2.9, walk:810, fare:2,
+    line:'M177 274L180 235L244 228L237 172L232 116L222 61', stops:[[244,228],[237,172],[232,116]] },
+  { name:'景山后海摆渡巴士', min:39, km:3.5, walk:770, fare:10,
+    line:'M177 274L180 235L107 238L103 126L121 125L157 121L155 66L222 61', stops:[[107,238],[103,126],[155,66]] },
+  { name:'128路 → 3路/612路', min:55, km:6.1, walk:630, fare:4,
+    line:'M177 274L180 235L107 238L103 126L121 125L232 116L222 61', stops:[[107,238],[103,126],[232,116]] }
+]
+const others = {
+  walking:{ name:'步行', line:'M177 274L180 235L210 231L205 175L198 119L222 61' },
+  driving:{ name:'驾车', line:'M177 274L180 235L244 228L340 222L333 110L232 116L222 61' }
+}
+let mode = 'transit', selected = 0
+const $ = id => document.getElementById(id)
+const choices = $('choices'), handle = $('handle')
+function fold(expanded) {
+  handle.setAttribute('aria-expanded', String(expanded))
+  choices.hidden = !expanded
+  $('fold').firstElementChild.textContent = expanded ? '收起' : '展开'
+  $('title').textContent = mode === 'transit'
+    ? (expanded ? '公交方案' : routes[selected].name + ' · ' + routes[selected].min + ' 分钟')
+    : others[mode].name + '路线'
+}
+function draw() {
+  const bus = mode === 'transit'
+  const route = bus ? routes[selected] : others[mode]
+  for (const id of ['line','outline']) $(id).setAttribute('d', route.line)
+  $('line').setAttribute('stroke-dasharray', mode === 'walking' ? '1 10' : 'none')
+  $('stops').innerHTML = (route.stops || []).map(([x,y]) => `<use href="#stop" x="${x}" y="${y}"/>`).join('')
+  $('duration').textContent = bus ? route.min + ' 分钟' : route.name
+  document.querySelectorAll('nav button').forEach(button => button.setAttribute('aria-pressed',String(button.dataset.mode===mode)))
+  document.querySelectorAll('.option').forEach((button,i) => button.setAttribute('aria-pressed',String(selected===i)))
+  $('open').href = 'https://api.map.baidu.com/direction?' + new URLSearchParams({
+    origin:'故宫博物院',destination:'南锣鼓巷',region:'北京',mode,output:'html',coord_type:'bd09ll',src:'webapp.travel.assistant'
+  })
+}
+function showMode(next) {
+  mode = next
+  if (mode === 'transit') {
+    choices.innerHTML = routes.map(route => `
+      <button class="option">
+        <span class="time"><strong>${route.min}</strong>分钟</span>
+        <span class="info"><b>${route.name}</b><small>${route.km} 公里 · 步行 ${route.walk} 米 · ¥${route.fare}</small></span>
+        <span class="check"><svg class="icon" aria-hidden="true"><use href="#tick"/></svg></span>
+      </button>`).join('')
+    Array.from(choices.children).forEach((btn,i) => {
+      btn.onclick = () => { selected = i; draw() }
+    })
+  } else {
+    choices.innerHTML = '<p class="explain">故宫博物院出发，前往南锣鼓巷。打开百度地图查看' + others[mode].name + '距离、耗时和详细路线。</p>'
+  }
+  draw()
+  fold(true)
+}
+document.querySelectorAll('nav button').forEach(button => { button.onclick = () => showMode(button.dataset.mode) })
+let startY, dragged = false
+handle.onpointerdown = event => {
+  startY = event.clientY
+  dragged = false
+  handle.setPointerCapture(event.pointerId)
+}
+handle.onpointerup = event => {
+  const distance = event.clientY - startY
+  if (Math.abs(distance) > 18) {
+    dragged = true
+    fold(distance < 0)
+  }
+}
+handle.onclick = event => { if (!dragged || event.detail === 0) fold(choices.hidden) }
+showMode(mode)
+</script>
+</body>
+</html>

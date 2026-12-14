@@ -1,4 +1,5 @@
 {
   "apiKey": "",
-  "model": "deepseek-flash"
+  "model": "deepseek-flash",
+  "baiduMapAk": ""
 }

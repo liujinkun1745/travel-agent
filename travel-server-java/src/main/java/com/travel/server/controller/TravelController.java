@@ -1,7 +1,10 @@
 package com.travel.server.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.travel.server.dto.BudgetRequest;
 import com.travel.server.dto.ChatRequestDTO;
+import com.travel.server.dto.RouteRequest;
 import com.travel.server.dto.TravelRequestDTO;
 import com.travel.server.gateway.AgentException;
 import com.travel.server.gateway.OperationContext;
@@ -42,7 +45,19 @@ public class TravelController {
     }
     @PostMapping("/recommend")
     public DeferredResult<ResponseEntity<Result<TravelRecommendVO>>> recommend(@Valid @RequestBody TravelRequestDTO request) {
-        var result=new DeferredResult<ResponseEntity<Result<TravelRecommendVO>>>(timeoutMillis);
+        return submit(operation -> travelService.recommend(request,operation), "AI 服务暂时不可用，请重试");
+    }
+    @PostMapping("/routes")
+    public DeferredResult<ResponseEntity<Result<JsonNode>>> routes(@Valid @RequestBody RouteRequest request) {
+        return submit(operation -> travelService.routes(request,operation), "路线服务暂时不可用，请稍后重试");
+    }
+    @PostMapping("/budget")
+    public DeferredResult<ResponseEntity<Result<JsonNode>>> budget(@Valid @RequestBody BudgetRequest request) {
+        return submit(operation -> travelService.budget(request,operation), "费用估算暂时不可用，请稍后重试");
+    }
+    @FunctionalInterface private interface JsonWork<T> { T run(OperationContext operation) throws IOException; }
+    private <T> DeferredResult<ResponseEntity<Result<T>>> submit(JsonWork<T> work, String failureMessage) {
+        var result=new DeferredResult<ResponseEntity<Result<T>>>(timeoutMillis);
         var operation=new OperationContext();
         var finished=new AtomicBoolean();
         Runnable timeout=()->{
@@ -59,16 +74,16 @@ public class TravelController {
             Future<?> future=executor.submit(()->{
                 try {
                     operation.checkActive();
-                    var plan=travelService.recommend(request.getCity(),request.getBudget(),request.getDays(),operation);
+                    var data=work.run(operation);
                     if (finished.compareAndSet(false,true)) {
                         operation.complete(); deadline.cancel(false);
-                        result.setResult(ResponseEntity.ok(Result.ok(plan)));
+                        result.setResult(ResponseEntity.ok(Result.ok(data)));
                     }
                 } catch (Exception error) {
                     if (finished.compareAndSet(false,true)) {
                         operation.close(); deadline.cancel(false);
                         int status = error instanceof AgentException agent && "budget_insufficient".equals(agent.getCode()) ? 422 : 502;
-                        String message = error instanceof AgentException agent ? agent.getMessage() : "AI 服务暂时不可用，请重试";
+                        String message = error instanceof AgentException agent ? agent.getMessage() : failureMessage;
                         result.setResult(ResponseEntity.status(status).body(Result.fail(status,message)));
                     }
                 }
@@ -83,7 +98,7 @@ public class TravelController {
     @PostMapping(value="/recommend/stream",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter recommendStream(@Valid @RequestBody TravelRequestDTO request) {
         var stream=new StreamRequest(new OperationContext(),()->{});
-        stream.start(()->travelService.recommendStream(request.getCity(),request.getBudget(),request.getDays(),
+        stream.start(()->travelService.recommendStream(request,
             progress->{ var event=new StreamChunkVO(progress); event.setType("progress"); stream.sendUnchecked(event); },
             result->{
                 if (!Boolean.TRUE.equals(result.getSuccess()))

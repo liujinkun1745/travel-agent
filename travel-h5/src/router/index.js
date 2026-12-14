@@ -38,6 +38,12 @@ const routes = [
     meta: { title: '我的', requiresAuth: true }
   },
   {
+    path: '/plans',
+    name: 'Plans',
+    component: () => import('../views/Plans.vue'),
+    meta: { title: '我的行程', requiresAuth: true }
+  },
+  {
     path: '/favorites',
     name: 'Favorites',
     component: () => import('../views/Favorites.vue'),

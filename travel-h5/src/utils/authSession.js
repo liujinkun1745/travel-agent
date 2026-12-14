@@ -7,10 +7,21 @@ export function onAuthInvalidated(listener) {
   return () => listeners.delete(listener)
 }
 
-export function invalidateAuth() {
-  generation++
+function clearDrafts() {
   globalThis.sessionStorage?.removeItem('travelPlan')
   globalThis.sessionStorage?.removeItem('chatContext')
+  globalThis.sessionStorage?.removeItem('travelDraftOwner')
+}
+
+export function bindDraftOwner(userId) {
+  const owner = userId == null ? '' : String(userId)
+  if (!owner || sessionStorage.getItem('travelDraftOwner') !== owner) clearDrafts()
+  if (owner) sessionStorage.setItem('travelDraftOwner', owner)
+}
+
+export function invalidateAuth() {
+  generation++
+  clearDrafts()
   for (const listener of [...listeners]) listener()
 }
 

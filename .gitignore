@@ -49,6 +49,7 @@ travel-server-java/data/
 .env
 .env.local
 deepseek.local.json
+amap.local.json
 
 # Project-local verification caches
 .cache/

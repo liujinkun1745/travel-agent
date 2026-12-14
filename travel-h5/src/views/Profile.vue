@@ -22,6 +22,12 @@
       <h3 class="menu-title">我的服务</h3>
       <van-cell-group>
         <van-cell
+          title="我的行程"
+          is-link
+          icon="location-o"
+          @click="$router.push('/plans')"
+        />
+        <van-cell
           title="我的收藏"
           is-link
           icon="star-o"
@@ -63,8 +69,8 @@
 import { ref } from 'vue'
 import { showToast } from 'vant'
 import { useRouter } from 'vue-router'
-import { useChatStore } from '../stores/chat'
-import { useAuthStore } from '../stores/auth'
+import { useChatStore } from '../stores/chat.js'
+import { useAuthStore } from '../stores/auth.js'
 
 const router = useRouter()
 const chatStore = useChatStore()

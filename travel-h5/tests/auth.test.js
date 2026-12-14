@@ -20,6 +20,24 @@ test('corrupt persisted user JSON cannot prevent app initialization', () => {
   assert.doesNotThrow(() => useAuthStore())
 })
 
+test('refresh keeps a plan for its owner but drops stale drafts after an external account change', () => {
+  setup()
+  useAuthStore().setAuth('account-a', { userId: 1 })
+  sessionStorage.setItem('travelPlan', 'plan A')
+  sessionStorage.setItem('chatContext', 'consult A')
+  setActivePinia(createPinia())
+  assert.equal(useAuthStore().user.userId, 1)
+  assert.equal(sessionStorage.getItem('travelPlan'), 'plan A')
+  assert.equal(sessionStorage.getItem('chatContext'), 'consult A')
+
+  localStorage.setItem('token', 'account-b')
+  localStorage.setItem('user', JSON.stringify({ userId: 2 }))
+  setActivePinia(createPinia())
+  assert.equal(useAuthStore().user.userId, 2)
+  assert.equal(sessionStorage.getItem('travelPlan'), null)
+  assert.equal(sessionStorage.getItem('chatContext'), null)
+})
+
 test('account transition and logout clear private chat and plan state', () => {
   setup()
   const auth = useAuthStore()

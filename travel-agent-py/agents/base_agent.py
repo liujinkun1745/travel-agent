@@ -88,7 +88,8 @@ class BaseAgent:
         except Exception as exc:
             raise AgentError('工具参数或执行失败', 'tool_error') from exc
 
-    async def run_tool_loop_stream(self, session_id, user_message, history=None, control=None, on_progress=None, context='', final_only=False, progress_events=False):
+    async def run_tool_loop_stream(self, session_id, user_message, history=None, control=None, on_progress=None,
+                                   context='', final_only=False, progress_events=False, json_output=False):
         control = control or RequestControl()
         messages = [{'role': 'system', 'content': self.system_prompt}]
         if context:
@@ -104,6 +105,8 @@ class BaseAgent:
                               max_tokens=4096, stream=True, timeout=control.check())
                 if self.model in {'deepseek-flash', 'deepseek-v4-pro'}:
                     kwargs['extra_body'] = {'thinking': {'type': 'disabled'}}
+                if json_output and os.getenv('DEEPSEEK_API_KEY'):
+                    kwargs['response_format'] = {'type': 'json_object'}
                 if self.tools:
                     kwargs.update(tools=self.tools, tool_choice='auto')
                 stream = await control.run(client.chat.completions.create(**kwargs))
@@ -144,6 +147,10 @@ class BaseAgent:
                     if final_only:
                         yield ''.join(text)
                     return
+                if json_output and finish == 'stop' and not records:
+                    raise AgentError('AI 未返回行程内容，请重新规划', 'plan_validation_failed')
+                if json_output and finish == 'length':
+                    raise AgentError('生成的行程被截断，请重新规划或缩短天数', 'plan_validation_failed')
                 if finish != 'tool_calls' or not records:
                     raise AgentError('模型响应为空、截断或未正常结束', 'invalid_stream')
                 if sorted(records) != list(range(len(records))) or any(not r['id'] for r in records.values()):

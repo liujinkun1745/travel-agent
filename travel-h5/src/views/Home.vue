@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <van-nav-bar title="智能旅游助手" :fixed="true" />
+    <van-nav-bar title="智能旅游助手" :fixed="true" right-text="我的行程" @click-right="router.push('/plans')" />
 
     <div class="page-content" style="padding-top: 56px">
       <!-- 规划表单 -->
@@ -32,8 +32,8 @@
         <van-field
           v-model.number="form.budget"
           type="number"
-          label="预算"
-          placeholder="请输入预算（元）"
+          label="总预算"
+          placeholder="所有人合计上限（元）"
         >
           <template #extra>元</template>
         </van-field>
@@ -47,6 +47,31 @@
           <template #extra>天</template>
         </van-field>
 
+        <van-field
+          v-model="form.preferences"
+          label="旅行偏好"
+          type="textarea"
+          rows="2"
+          maxlength="500"
+          placeholder="选填，如带父母出游，少走路，喜欢博物馆"
+        />
+
+        <BudgetOptions v-model="form.budgetOptions" :days="form.days" :disabled="showProgress" />
+        <p v-if="amap.enabled" class="map-notice auto-travel">
+          <strong><van-icon name="guide-o" /> 公交优先 · 逐段推荐</strong>
+          展开当天行程时，高德地图会根据景点名称查询路线，比较公交、步行和打车。
+        </p>
+        <label v-else class="map-choice">生成时核对交通
+          <select class="plan-route-mode" v-model="form.routeMode">
+            <option value="">稍后按天查</option>
+            <option value="walking">步行</option>
+            <option value="driving">驾车</option>
+            <option value="transit">公交（需百度服务）</option>
+          </select>
+        </label>
+        <p v-if="!amap.enabled && form.routeMode" class="map-notice">按天核对地点与耗时，保留原顺序供比较。地图服务会收到地点查询并可能记录请求，长行程可分天补查。</p>
+
+        <p v-if="planError" class="plan-error" role="alert">{{ planError }}</p>
         <van-button
           type="primary"
           block
@@ -58,8 +83,11 @@
           style="margin-top: 16px"
           @click="handleSubmit"
         >
-          开始规划
+          {{ planError ? '重新规划' : '开始规划' }}
         </van-button>
+        <button class="sample-plan" :disabled="showProgress" @click="openSample">
+          预览北京一日游示例 · 不调用 AI
+        </button>
       </div>
 
       <!-- 热门目的地（动态轮换） -->
@@ -104,12 +132,15 @@
 </template>
 
 <script setup>
-import { reactive, ref, computed, onMounted, onUnmounted } from 'vue'
+import { reactive, ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { onBeforeRouteLeave } from 'vue-router'
 import { createRequestScope, isCancellation, onAuthInvalidated } from '../utils/authSession.js'
 import { requestStream } from '../utils/request.js'
+import sample from '../samplePlan.js'
+import BudgetOptions from '../components/BudgetOptions.vue'
+import { amap } from '../utils/amap.js'
 
 const router = useRouter()
 const planScope = createRequestScope()
@@ -171,12 +202,17 @@ onUnmounted(() => {
 
 const showProgress = ref(false)
 const progressMessage = ref('正在连接服务...')
+const planError = ref('')
 const showSuggestions = ref(false)
 const form = reactive({
   city: '',
   budget: null,
-  days: null
+  budgetOptions: { people: 1, rooms: 1, tier: 'comfort' },
+  days: null,
+  routeMode: amap.enabled ? 'auto' : '',
+  preferences: ''
 })
+watch(form, () => { planError.value = '' })
 
 const suggestions = computed(() => {
   const keyword = form.city.trim()
@@ -210,19 +246,31 @@ function selectCity(city) {
   showSuggestions.value = false
 }
 
+function openSample() {
+  sessionStorage.setItem('travelPlan', JSON.stringify({ ...sample, budgetLimit: sample.totalBudget,
+    budgetOptions: form.budgetOptions, routeMode: form.routeMode || 'walking' }))
+  router.push('/detail')
+}
+
 async function handleSubmit() {
   if (showProgress.value) return
   if (!form.city.trim()) { showToast('请选择目的地城市'); return }
   if (!Number.isFinite(Number(form.budget)) || Number(form.budget) < 100) { showToast('预算不能低于100元'); return }
+  if (Number(form.budget) > 1000000 || !/^\d+(\.\d{1,2})?$/.test(String(form.budget))) {
+    showToast('预算最多100万元，请保留至多两位小数')
+    return
+  }
   if (!Number.isInteger(Number(form.days)) || Number(form.days) < 1 || Number(form.days) > 30) { showToast('天数需为1-30的整数'); return }
   if (!localStorage.getItem('token')) { showToast('请先登录'); router.push('/login'); return }
   const operation = planScope.start()
+  planError.value = ''
   showProgress.value = true
   progressMessage.value = '正在连接服务...'
   try {
     const result = await requestStream('/travel/recommend/stream', {
       method: 'POST',
-      body: JSON.stringify({ city: form.city.trim(), budget: Number(form.budget), days: Number(form.days) }),
+      body: JSON.stringify({ city: form.city.trim(), budget: Number(form.budget), days: Number(form.days),
+        budgetOptions: form.budgetOptions, preferences: form.preferences.trim() || undefined, routeMode: form.routeMode || undefined }),
       signal: operation.signal
     }, { mode: 'recommend', onEvent: event => {
       if (operation.isCurrent() && event.type === 'progress') progressMessage.value = event.content || event.message || '规划中...'
@@ -231,7 +279,13 @@ async function handleSubmit() {
     sessionStorage.setItem('travelPlan', JSON.stringify(result.data))
     router.push('/detail')
   } catch (error) {
-    if (operation.isCurrent() && !isCancellation(error)) showToast(error.message || '行程生成失败，请重试')
+    if (!operation.isCurrent() || isCancellation(error)) return
+    const message = error.message || '行程生成失败，请重试'
+    if (error.code === 'plan_validation_failed' || error.code === 'budget_insufficient') {
+      planError.value = message
+    } else {
+      showToast(message)
+    }
   } finally {
     if (operation.isCurrent()) showProgress.value = false
   }
@@ -239,6 +293,36 @@ async function handleSubmit() {
 </script>
 
 <style scoped>
+.map-choice {
+  padding: 10px 16px 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  color: #323233;
+  font-size: 14px;
+}
+.plan-route-mode { color: #086bc1; background: #eef7ff; border: 0; border-radius: 8px; padding: 9px; }
+.map-notice { margin: 8px 16px 0; font-size: 12px; color: #646566; line-height: 1.6; }
+.auto-travel strong { display: block; font-size: 14px; color: #1267a7; margin-bottom: 3px; }
+.plan-error {
+  margin: 12px 0 0;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: #fff4ed;
+  color: #9b3916;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.sample-plan {
+  background: none;
+  border: none;
+  display: block;
+  margin: 10px auto 0;
+  padding: 6px 10px;
+  color: #086bc1;
+  font-size: 14px;
+}
 .city-field-wrapper {
   position: relative;
 }
